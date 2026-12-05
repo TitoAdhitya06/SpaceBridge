@@ -146,7 +146,9 @@ class TrashViewModel(
                 val label = noteTitle.trim().ifBlank { "Catatan" }
                 _events.send(TrashEvent.ShowSnackbar("\"$label\" dihapus permanen"))
             } catch (e: Exception) {
-                _events.send(TrashEvent.ShowSnackbar("Gagal menghapus catatan permanen: ${e.localizedMessage ?: "Kesalahan tidak dikenal"}"))
+                _events.send(
+                    TrashEvent.ShowSnackbar("Gagal menghapus catatan permanen: ${e.localizedMessage ?: "Kesalahan tidak dikenal"}"),
+                )
             } finally {
                 actionInProgressIdFlow.value = null
             }
@@ -165,7 +167,11 @@ class TrashViewModel(
                     val label = fileName.trim().ifBlank { "Berkas" }
                     _events.send(TrashEvent.ShowSnackbar("\"$label\" telah dipulihkan"))
                 } else {
-                    _events.send(TrashEvent.ShowSnackbar("Gagal memulihkan berkas: ${result.exceptionOrNull()?.localizedMessage ?: "Kesalahan tidak dikenal"}"))
+                    _events.send(
+                        TrashEvent.ShowSnackbar(
+                            "Gagal memulihkan berkas: ${result.exceptionOrNull()?.localizedMessage ?: "Kesalahan tidak dikenal"}",
+                        ),
+                    )
                 }
             } catch (e: Exception) {
                 _events.send(TrashEvent.ShowSnackbar("Gagal memulihkan berkas: ${e.localizedMessage ?: "Kesalahan tidak dikenal"}"))
@@ -189,7 +195,11 @@ class TrashViewModel(
                     val label = fileName.trim().ifBlank { "Berkas" }
                     _events.send(TrashEvent.ShowSnackbar("\"$label\" dihapus permanen"))
                 } else {
-                    _events.send(TrashEvent.ShowSnackbar("Gagal menghapus berkas: ${result.exceptionOrNull()?.localizedMessage ?: "Kesalahan tidak dikenal"}"))
+                    _events.send(
+                        TrashEvent.ShowSnackbar(
+                            "Gagal menghapus berkas: ${result.exceptionOrNull()?.localizedMessage ?: "Kesalahan tidak dikenal"}",
+                        ),
+                    )
                 }
             } catch (e: Exception) {
                 _events.send(TrashEvent.ShowSnackbar("Gagal menghapus berkas: ${e.localizedMessage ?: "Kesalahan tidak dikenal"}"))
@@ -263,13 +273,12 @@ class TrashViewModel(
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return TrashViewModel(
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    TrashViewModel(
                         notesRepository = notesRepository,
                         filesRepository = filesRepository,
                         authRepository = authRepository,
                     ) as T
-                }
             }
     }
 }

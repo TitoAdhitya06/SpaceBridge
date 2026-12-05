@@ -133,7 +133,7 @@ class DefaultAppContainer(
         }
 
     override val fileCacheManager: com.example.spacebridgeapp.core.data.cache.FileCacheManager by lazy {
-        com.example.spacebridgeapp.core.data.cache.DefaultFileCacheManager(context.applicationContext)
+        com.example.spacebridgeapp.core.data.cache
+            .DefaultFileCacheManager(context.applicationContext)
     }
 }
-

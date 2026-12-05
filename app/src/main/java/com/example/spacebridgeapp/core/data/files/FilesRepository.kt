@@ -2,8 +2,8 @@ package com.example.spacebridgeapp.core.data.files
 
 import android.net.Uri
 import com.example.spacebridgeapp.core.model.DriveFile
-import java.time.Instant
 import kotlinx.coroutines.flow.Flow
+import java.time.Instant
 
 data class UploadEnqueueResult(
     val queuedCount: Int,
@@ -63,4 +63,3 @@ interface FilesRepository {
 
     suspend fun purgeTrashOlderThan(cutoff: Instant)
 }
-

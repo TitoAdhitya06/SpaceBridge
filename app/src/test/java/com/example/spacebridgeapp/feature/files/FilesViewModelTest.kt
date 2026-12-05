@@ -362,7 +362,8 @@ class FilesViewModelTest {
     fun `test connectDrive when granted emits success snackbar`() =
         runTest(testDispatcher) {
             fakeDriveAuthManager.authorizeResult =
-                com.example.spacebridgeapp.core.data.drive.DriveAuthResult.Granted("access-token-123")
+                com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+                    .Granted("access-token-123")
 
             var emittedEvent: FilesEvent? = null
             val eventJob =
@@ -383,7 +384,8 @@ class FilesViewModelTest {
     fun `test connectDrive when failed emits error snackbar`() =
         runTest(testDispatcher) {
             fakeDriveAuthManager.authorizeResult =
-                com.example.spacebridgeapp.core.data.drive.DriveAuthResult.Failed("Koneksi gagal")
+                com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+                    .Failed("Koneksi gagal")
 
             var emittedEvent: FilesEvent? = null
             val eventJob =
@@ -527,10 +529,12 @@ class FilesViewModelTest {
         override val isAuthorized: StateFlow<Boolean> = _isAuthorized.asStateFlow()
 
         var authorizeResult: com.example.spacebridgeapp.core.data.drive.DriveAuthResult =
-            com.example.spacebridgeapp.core.data.drive.DriveAuthResult.Granted("fake-token")
+            com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+                .Granted("fake-token")
 
         var consentResult: com.example.spacebridgeapp.core.data.drive.DriveAuthResult =
-            com.example.spacebridgeapp.core.data.drive.DriveAuthResult.Granted("fake-token")
+            com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+                .Granted("fake-token")
 
         override suspend fun authorize(): com.example.spacebridgeapp.core.data.drive.DriveAuthResult = authorizeResult
 

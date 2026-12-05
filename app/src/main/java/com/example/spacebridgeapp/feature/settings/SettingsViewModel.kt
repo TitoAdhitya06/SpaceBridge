@@ -35,7 +35,10 @@ sealed interface SettingsEvent {
     ) : SettingsEvent
 }
 
-enum class ThemeOption(val modeValue: String?, val label: String) {
+enum class ThemeOption(
+    val modeValue: String?,
+    val label: String,
+) {
     SYSTEM(null, "Ikuti Sistem"),
     LIGHT("light", "Terang"),
     DARK("dark", "Gelap"),
@@ -75,11 +78,10 @@ class SettingsViewModel(
     private val networkObserver: NetworkObserver,
     private val driveAuthManager: DriveAuthManager? = null,
 ) : ViewModel() {
-
     private val _events = Channel<SettingsEvent>(Channel.BUFFERED)
     val events: Flow<SettingsEvent> = _events.receiveAsFlow()
 
-    private val _localState = MutableStateFlow(LocalSettingsState())
+    private val localState = MutableStateFlow(LocalSettingsState())
 
     private data class LocalSettingsState(
         val cacheSizeBytes: Long = 0L,
@@ -111,7 +113,7 @@ class SettingsViewModel(
             userAndDriveFlow,
             prefsFlow,
             networkObserver.isConnected,
-            _localState,
+            localState,
         ) { userAndDrive, prefs, isConnected, local ->
             SettingsUiState(
                 currentUser = userAndDrive.first,
@@ -151,18 +153,18 @@ class SettingsViewModel(
     fun refreshCacheSize() {
         viewModelScope.launch {
             val size = fileCacheManager.getCacheSizeBytes()
-            _localState.update { it.copy(cacheSizeBytes = size) }
+            localState.update { it.copy(cacheSizeBytes = size) }
         }
     }
 
     fun onClearCache() {
-        if (_localState.value.isClearingCache) return
+        if (localState.value.isClearingCache) return
 
         viewModelScope.launch {
-            _localState.update { it.copy(isClearingCache = true, isCacheClearedSuccess = false) }
+            localState.update { it.copy(isClearingCache = true, isCacheClearedSuccess = false) }
             fileCacheManager.clearCache()
             val newSize = fileCacheManager.getCacheSizeBytes()
-            _localState.update {
+            localState.update {
                 it.copy(
                     isClearingCache = false,
                     isCacheClearedSuccess = true,
@@ -170,14 +172,14 @@ class SettingsViewModel(
                 )
             }
             delay(2000L)
-            _localState.update { it.copy(isCacheClearedSuccess = false) }
+            localState.update { it.copy(isCacheClearedSuccess = false) }
         }
     }
 
     fun onSignOut() {
         viewModelScope.launch {
             authRepository.signOut()
-            _localState.update { it.copy(isSignedOut = true) }
+            localState.update { it.copy(isSignedOut = true) }
         }
     }
 
@@ -185,13 +187,13 @@ class SettingsViewModel(
         activity: Activity,
         trashDriveFolder: Boolean,
     ) {
-        if (_localState.value.isDeletingAccount) return
+        if (localState.value.isDeletingAccount) return
 
         viewModelScope.launch {
-            _localState.update { it.copy(isDeletingAccount = true, deleteAccountError = null) }
+            localState.update { it.copy(isDeletingAccount = true, deleteAccountError = null) }
             val result = authRepository.deleteAccount(activity, trashDriveFolder)
             if (result.isSuccess) {
-                _localState.update {
+                localState.update {
                     it.copy(
                         isDeletingAccount = false,
                         isSignedOut = true,
@@ -199,7 +201,7 @@ class SettingsViewModel(
                 }
             } else {
                 val error = result.exceptionOrNull()?.message ?: "Gagal menghapus akun"
-                _localState.update {
+                localState.update {
                     it.copy(
                         isDeletingAccount = false,
                         deleteAccountError = error,
@@ -210,7 +212,7 @@ class SettingsViewModel(
     }
 
     fun clearDeleteAccountError() {
-        _localState.update { it.copy(deleteAccountError = null) }
+        localState.update { it.copy(deleteAccountError = null) }
     }
 
     fun connectDrive(activity: Activity? = null) {

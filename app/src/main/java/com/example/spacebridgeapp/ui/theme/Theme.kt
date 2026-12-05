@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -25,18 +25,18 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
+@Immutable
 data class SpaceBridgeColorScheme(
     val isDark: Boolean,
     val background: Color,
@@ -52,141 +52,93 @@ data class SpaceBridgeColorScheme(
     val textDisabled: Color,
     val textOnAccent: Color,
     val primary: Color,
-    val primary50: Color,
-    val primary100: Color,
-    val primary500: Color,
-    val primary600: Color,
-    val primary700: Color,
-    val primary800: Color,
-    val focusRing: Color,
+    val primaryHover: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
     val success: Color,
-    val success50: Color,
-    val success500: Color,
-    val success600: Color,
+    val successContainer: Color,
     val info: Color,
-    val info50: Color,
-    val info500: Color,
-    val info600: Color,
-    val danger: Color,
-    val danger50: Color,
-    val danger500: Color,
-    val danger600: Color,
+    val infoContainer: Color,
     val warning: Color,
-    val warning50: Color,
-    val warning500: Color,
-    val warning700: Color,
-    val primaryLight: Color = primary500,
-    val primaryIndigo: Color = primary600,
-    val primaryContainer: Color = primary50,
-    val onPrimary: Color = textOnAccent,
-    val onSecondary: Color = Color.White,
-    val cosmicCyan: Color = primary500,
-    val cosmicCyanLight: Color = primary500,
-    val nebulaViolet: Color = primary600,
-    val nebulaVioletLight: Color = primary500,
-    val surfaceContainerLowest: Color = surface,
-    val surfaceContainerLow: Color = surfaceMuted,
-    val surfaceContainer: Color = surfaceMuted,
-    val surfaceContainerHigh: Color = surfaceMuted,
-    val surfaceContainerHighest: Color = borderStrong,
-    val errorContainer: Color = danger50,
-    val statusError: Color = danger600,
-    val onError: Color = Color.White,
-    val onErrorContainer: Color = danger600,
-    val statusSuccess: Color = success600,
-    val statusWarning: Color = warning500,
-    val textMuted: Color = textTertiary,
-    val ghostBorder: Color = border,
+    val warningContainer: Color,
+    val danger: Color,
+    val dangerContainer: Color,
 )
 
 val LightSpaceBridgeColors =
     SpaceBridgeColorScheme(
         isDark = false,
-        background = BgColor,
-        surface = SurfaceColor,
-        surfaceMuted = SurfaceMuted,
-        surfaceHover = SurfaceHover,
-        border = BorderColor,
-        borderStrong = BorderStrong,
-        overlay = OverlayColor,
-        textPrimary = TextPrimary,
-        textSecondary = TextSecondary,
-        textTertiary = TextTertiary,
-        textDisabled = TextDisabled,
-        textOnAccent = TextOnAccent,
-        primary = Primary600,
-        primary50 = Primary50,
-        primary100 = Primary100,
-        primary500 = Primary500,
-        primary600 = Primary600,
-        primary700 = Primary700,
-        primary800 = Primary800,
-        focusRing = FocusRing,
-        success = Success600,
-        success50 = Success50,
-        success500 = Success500,
-        success600 = Success600,
-        info = Info600,
-        info50 = Info50,
-        info500 = Info500,
-        info600 = Info600,
-        danger = Danger600,
-        danger50 = Danger50,
-        danger500 = Danger500,
-        danger600 = Danger600,
-        warning = Warning500,
-        warning50 = Warning50,
-        warning500 = Warning500,
-        warning700 = Warning700,
+        background = OrganicLightBg,
+        surface = OrganicLightSurface,
+        surfaceMuted = OrganicLightSurfaceMuted,
+        surfaceHover = OrganicLightSurfaceHover,
+        border = OrganicLightBorder,
+        borderStrong = OrganicLightBorderStrong,
+        overlay = OrganicLightOverlay,
+        textPrimary = OrganicLightTextPrimary,
+        textSecondary = OrganicLightTextSecondary,
+        textTertiary = OrganicLightTextTertiary,
+        textDisabled = OrganicLightTextDisabled,
+        textOnAccent = OrganicLightTextOnAccent,
+        primary = OrganicLightAccent,
+        primaryHover = OrganicLightAccentHover,
+        primaryContainer = OrganicLightAccentContainer,
+        onPrimaryContainer = OrganicLightOnAccentContainer,
+        success = OrganicLightSuccess,
+        successContainer = OrganicLightSuccessContainer,
+        info = OrganicLightInfo,
+        infoContainer = OrganicLightInfoContainer,
+        warning = OrganicLightWarning,
+        warningContainer = OrganicLightWarningContainer,
+        danger = OrganicLightDanger,
+        dangerContainer = OrganicLightDangerContainer,
     )
 
 val DarkSpaceBridgeColors =
     SpaceBridgeColorScheme(
         isDark = true,
-        background = DarkBgColor,
-        surface = DarkSurfaceColor,
-        surfaceMuted = DarkSurfaceMuted,
-        surfaceHover = DarkSurfaceHover,
-        border = DarkBorderColor,
-        borderStrong = DarkBorderStrong,
-        overlay = DarkOverlayColor,
-        textPrimary = DarkTextPrimary,
-        textSecondary = DarkTextSecondary,
-        textTertiary = DarkTextTertiary,
-        textDisabled = DarkTextDisabled,
-        textOnAccent = DarkTextOnAccent,
-        primary = DarkPrimary,
-        primary50 = DarkPrimary50,
-        primary100 = DarkPrimary50,
-        primary500 = DarkPrimary,
-        primary600 = DarkPrimaryHover,
-        primary700 = DarkPrimaryPressed,
-        primary800 = DarkPrimaryPressed,
-        focusRing = FocusRing,
-        success = DarkSuccess,
-        success50 = DarkPrimary50,
-        success500 = DarkSuccess,
-        success600 = DarkSuccess,
-        info = DarkInfo,
-        info50 = DarkPrimary50,
-        info500 = DarkInfo,
-        info600 = DarkInfo,
-        danger = DarkDanger,
-        danger50 = DarkPrimary50,
-        danger500 = DarkDanger,
-        danger600 = DarkDanger,
-        warning = DarkWarning,
-        warning50 = DarkPrimary50,
-        warning500 = DarkWarning,
-        warning700 = DarkWarning,
+        background = OrganicDarkBg,
+        surface = OrganicDarkSurface,
+        surfaceMuted = OrganicDarkSurfaceMuted,
+        surfaceHover = OrganicDarkSurfaceHover,
+        border = OrganicDarkBorder,
+        borderStrong = OrganicDarkBorderStrong,
+        overlay = OrganicDarkOverlay,
+        textPrimary = OrganicDarkTextPrimary,
+        textSecondary = OrganicDarkTextSecondary,
+        textTertiary = OrganicDarkTextTertiary,
+        textDisabled = OrganicDarkTextDisabled,
+        textOnAccent = OrganicDarkTextOnAccent,
+        primary = OrganicDarkAccent,
+        primaryHover = OrganicDarkAccentHover,
+        primaryContainer = OrganicDarkAccentContainer,
+        onPrimaryContainer = OrganicDarkOnAccentContainer,
+        success = OrganicDarkSuccess,
+        successContainer = OrganicDarkSuccessContainer,
+        info = OrganicDarkInfo,
+        infoContainer = OrganicDarkInfoContainer,
+        warning = OrganicDarkWarning,
+        warningContainer = OrganicDarkWarningContainer,
+        danger = OrganicDarkDanger,
+        dangerContainer = OrganicDarkDangerContainer,
     )
 
 val LocalSpaceBridgeColors = staticCompositionLocalOf { LightSpaceBridgeColors }
+val LocalSpaceBridgeMono = staticCompositionLocalOf { SpaceBridgeMonoStyles() }
+val LocalSpaceBridgeShapes = staticCompositionLocalOf { SpaceBridgeShapeTokens() }
 
 object SpaceBridgeTheme {
     val colors: SpaceBridgeColorScheme
         @Composable
         get() = LocalSpaceBridgeColors.current
+
+    val mono: SpaceBridgeMonoStyles
+        @Composable
+        get() = LocalSpaceBridgeMono.current
+
+    val shapes: SpaceBridgeShapeTokens
+        @Composable
+        get() = LocalSpaceBridgeShapes.current
 
     val isDark: Boolean
         @Composable
@@ -200,6 +152,8 @@ fun SpaceBridgeAppTheme(
     content: @Composable () -> Unit,
 ) {
     val appColors = if (isDarkTheme) DarkSpaceBridgeColors else LightSpaceBridgeColors
+    val monoStyles = SpaceBridgeMonoStyles()
+    val shapeTokens = SpaceBridgeShapeTokens()
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -219,10 +173,10 @@ fun SpaceBridgeAppTheme(
             darkColorScheme(
                 primary = appColors.primary,
                 onPrimary = appColors.textOnAccent,
-                primaryContainer = appColors.primary50,
-                onPrimaryContainer = appColors.textPrimary,
+                primaryContainer = appColors.primaryContainer,
+                onPrimaryContainer = appColors.onPrimaryContainer,
                 secondary = appColors.info,
-                onSecondary = Color.White,
+                onSecondary = appColors.textOnAccent,
                 tertiary = appColors.warning,
                 background = appColors.background,
                 onBackground = appColors.textPrimary,
@@ -233,17 +187,19 @@ fun SpaceBridgeAppTheme(
                 outline = appColors.border,
                 outlineVariant = appColors.borderStrong,
                 error = appColors.danger,
-                onError = Color.White,
+                onError = appColors.textOnAccent,
+                errorContainer = appColors.dangerContainer,
+                onErrorContainer = appColors.danger,
             )
         } else {
             lightColorScheme(
-                primary = appColors.primary600,
+                primary = appColors.primary,
                 onPrimary = appColors.textOnAccent,
-                primaryContainer = appColors.primary50,
-                onPrimaryContainer = appColors.primary700,
-                secondary = appColors.info600,
-                onSecondary = Color.White,
-                tertiary = appColors.warning500,
+                primaryContainer = appColors.primaryContainer,
+                onPrimaryContainer = appColors.onPrimaryContainer,
+                secondary = appColors.info,
+                onSecondary = appColors.textOnAccent,
+                tertiary = appColors.warning,
                 background = appColors.background,
                 onBackground = appColors.textPrimary,
                 surface = appColors.surface,
@@ -252,36 +208,41 @@ fun SpaceBridgeAppTheme(
                 onSurfaceVariant = appColors.textSecondary,
                 outline = appColors.border,
                 outlineVariant = appColors.borderStrong,
-                error = appColors.danger600,
-                onError = Color.White,
+                error = appColors.danger,
+                onError = appColors.textOnAccent,
+                errorContainer = appColors.dangerContainer,
+                onErrorContainer = appColors.danger,
             )
         }
 
     @Suppress("DEPRECATION")
     CompositionLocalProvider(
         LocalSpaceBridgeColors provides appColors,
+        LocalSpaceBridgeMono provides monoStyles,
+        LocalSpaceBridgeShapes provides shapeTokens,
         LocalOverscrollFactory provides null,
         LocalOverscrollConfiguration provides null,
     ) {
         MaterialTheme(
             colorScheme = materialColorScheme,
-            typography = Typography,
+            typography = SpaceBridgeTypography,
+            shapes = SpaceBridgeShapes,
             content = content,
         )
     }
 }
 
-@Preview(name = "Light Mode - Warm Paper", showBackground = true)
+@Preview(name = "Light - Kanvas Organik", showBackground = true)
 @Composable
-private fun LightThemePreview() {
+private fun LightOrganicThemePreview() {
     SpaceBridgeAppTheme(isDarkTheme = false) {
         ThemePreviewContent()
     }
 }
 
-@Preview(name = "Dark Mode - Warm Charcoal", showBackground = true)
+@Preview(name = "Dark - Hutan Malam", showBackground = true)
 @Composable
-private fun DarkThemePreview() {
+private fun DarkOrganicThemePreview() {
     SpaceBridgeAppTheme(isDarkTheme = true) {
         ThemePreviewContent()
     }
@@ -290,6 +251,7 @@ private fun DarkThemePreview() {
 @Composable
 private fun ThemePreviewContent() {
     val colors = SpaceBridgeTheme.colors
+    val shapes = SpaceBridgeTheme.shapes
     Surface(
         color = colors.background,
         modifier = Modifier.fillMaxSize(),
@@ -299,49 +261,42 @@ private fun ThemePreviewContent() {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "SpaceBridge v3",
-                style = MaterialTheme.typography.headlineSmall,
+                text = "SpaceBridge",
+                style = MaterialTheme.typography.headlineLarge,
                 color = colors.textPrimary,
             )
             Text(
-                text = "Palet warm paper, bebas ungu dan bebas gradien.",
+                text = "Kanvas organik taktil dengan tipografi Bricolage Grotesque, Plus Jakarta Sans, dan JetBrains Mono.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.textSecondary,
             )
-
-            // Kartu Permukaan
             Box(
                 modifier =
                     Modifier
                         .fillMaxWidth()
-                        .background(colors.surface, RoundedCornerShape(14.dp))
-                        .border(1.dp, colors.border, RoundedCornerShape(14.dp))
+                        .background(colors.surface, shapes.card)
+                        .border(1.dp, colors.border, shapes.card)
                         .padding(16.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Kartu Catatan Utama",
+                        text = "Ringkasan Progres",
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                     )
                     Text(
-                        text = "Latar kartu memakai SurfaceColor dengan border halus tanpa bayangan hitam pekat.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
+                        text = "9/12 checklist selesai • 412 MB tersimpan",
+                        style = SpaceBridgeTheme.mono.metricMedium,
+                        color = colors.primary,
                     )
                 }
             }
-
-            // Status Badges
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BadgeSample(label = "Aktif", bg = colors.success50, text = colors.success600)
-                BadgeSample(label = "Info", bg = colors.info50, text = colors.info600)
-                BadgeSample(label = "Peringatan", bg = colors.warning50, text = colors.warning700)
+                BadgeChip("Tersinkron", colors.successContainer, colors.success)
+                BadgeChip("Info Drive", colors.infoContainer, colors.info)
+                BadgeChip("Offline", colors.warningContainer, colors.warning)
             }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Tombol Utama
+            Spacer(modifier = Modifier.height(4.dp))
             Button(
                 onClick = {},
                 colors =
@@ -349,13 +304,12 @@ private fun ThemePreviewContent() {
                         containerColor = colors.primary,
                         contentColor = colors.textOnAccent,
                     ),
-                shape = RoundedCornerShape(10.dp),
+                shape = CircleShape,
                 modifier = Modifier.height(48.dp),
             ) {
                 Text(
-                    text = "Aksi Utama",
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp,
+                    text = "Catatan Baru",
+                    style = MaterialTheme.typography.labelLarge,
                 )
             }
         }
@@ -363,21 +317,21 @@ private fun ThemePreviewContent() {
 }
 
 @Composable
-private fun BadgeSample(
+private fun BadgeChip(
     label: String,
     bg: Color,
-    text: Color,
+    fg: Color,
 ) {
     Box(
         modifier =
             Modifier
-                .background(bg, RoundedCornerShape(6.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .background(bg, SpaceBridgeTheme.shapes.inner)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            color = text,
+            color = fg,
             style = MaterialTheme.typography.labelSmall,
         )
     }

@@ -101,7 +101,10 @@ class NotesViewModel(
         // Pembersihan otomatis catatan sampah > 30 hari di latar belakang saat aplikasi dibuka
         viewModelScope.launch {
             try {
-                val cutoff = java.time.Instant.now().minus(30, java.time.temporal.ChronoUnit.DAYS)
+                val cutoff =
+                    java.time.Instant
+                        .now()
+                        .minus(30, java.time.temporal.ChronoUnit.DAYS)
                 notesRepository.purgeTrashOlderThan(cutoff)
             } catch (_: Exception) {
             }

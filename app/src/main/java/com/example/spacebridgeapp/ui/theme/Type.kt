@@ -1,110 +1,176 @@
 package com.example.spacebridgeapp.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.example.spacebridgeapp.R
 
-// Font utama Plus Jakarta Sans dengan fallback sistem yang aman (DESIGN.md Bagian 3)
-val PlusJakartaSans = FontFamily.SansSerif
+val BricolageGrotesqueFontFamily =
+    FontFamily(
+        Font(R.font.bricolage_grotesque_semibold, FontWeight.SemiBold),
+        Font(R.font.bricolage_grotesque_bold, FontWeight.Bold),
+    )
 
-val Typography =
+val PlusJakartaSansFontFamily =
+    FontFamily(
+        Font(R.font.plus_jakarta_sans_regular, FontWeight.Normal),
+        Font(R.font.plus_jakarta_sans_medium, FontWeight.Medium),
+        Font(R.font.plus_jakarta_sans_semibold, FontWeight.SemiBold),
+        Font(R.font.plus_jakarta_sans_bold, FontWeight.Bold),
+    )
+
+val JetBrainsMonoFontFamily =
+    FontFamily(
+        Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+        Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+        Font(R.font.jetbrains_mono_semibold, FontWeight.SemiBold),
+    )
+
+val SpaceBridgeTypography =
     Typography(
         displayLarge =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = BricolageGrotesqueFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 48.sp,
-                lineHeight = 56.sp,
-                letterSpacing = (-0.02).sp,
+                fontSize = 36.sp,
+                lineHeight = 42.sp,
+                letterSpacing = (-0.5).sp,
+            ),
+        displayMedium =
+            TextStyle(
+                fontFamily = BricolageGrotesqueFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 30.sp,
+                lineHeight = 36.sp,
+                letterSpacing = (-0.3).sp,
             ),
         headlineLarge =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = BricolageGrotesqueFontFamily,
                 fontWeight = FontWeight.Bold,
-                fontSize = 36.sp,
-                lineHeight = 44.sp,
-                letterSpacing = (-0.02).sp,
+                fontSize = 28.sp,
+                lineHeight = 34.sp,
+                letterSpacing = (-0.3).sp,
             ),
         headlineMedium =
             TextStyle(
-                fontFamily = PlusJakartaSans,
-                fontWeight = FontWeight.Bold,
-                fontSize = 30.sp,
-                lineHeight = 38.sp,
-                letterSpacing = (-0.01).sp,
+                fontFamily = BricolageGrotesqueFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                letterSpacing = (-0.2).sp,
             ),
         headlineSmall =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = BricolageGrotesqueFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 24.sp,
-                lineHeight = 32.sp,
-                letterSpacing = (-0.01).sp,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                letterSpacing = (-0.1).sp,
             ),
         titleLarge =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = BricolageGrotesqueFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 20.sp,
-                lineHeight = 28.sp,
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
             ),
         titleMedium =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 18.sp,
-                lineHeight = 26.sp,
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
             ),
         titleSmall =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
             ),
         bodyLarge =
             TextStyle(
-                fontFamily = PlusJakartaSans,
-                fontWeight = FontWeight.Normal,
-                fontSize = 18.sp,
-                lineHeight = 28.sp,
-            ),
-        bodyMedium =
-            TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
             ),
-        bodySmall =
+        bodyMedium =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.Normal,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
             ),
+        bodySmall =
+            TextStyle(
+                fontFamily = PlusJakartaSansFontFamily,
+                fontWeight = FontWeight.Normal,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+            ),
         labelLarge =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
             ),
         labelMedium =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.Medium,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
             ),
         labelSmall =
             TextStyle(
-                fontFamily = PlusJakartaSans,
+                fontFamily = PlusJakartaSansFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
-                letterSpacing = 0.5.sp,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                letterSpacing = 0.3.sp,
             ),
     )
+
+@Immutable
+data class SpaceBridgeMonoStyles(
+    val metricLarge: TextStyle =
+        TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 24.sp,
+            lineHeight = 30.sp,
+            letterSpacing = (-0.3).sp,
+            fontFeatureSettings = "tnum",
+        ),
+    val metricMedium: TextStyle =
+        TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontFeatureSettings = "tnum",
+        ),
+    val metricSmall: TextStyle =
+        TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontFeatureSettings = "tnum",
+        ),
+    val badge: TextStyle =
+        TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontFeatureSettings = "tnum",
+        ),
+)

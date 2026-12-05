@@ -286,15 +286,15 @@ class SettingsViewModelTest {
 
     private class FakePreferencesRepository : PreferencesRepository {
         private val _themeMode = MutableStateFlow<String?>(null)
-        private val _isWifiOnly = MutableStateFlow(true)
-        private val _isGrid = MutableStateFlow(true)
-        private val _hasSeenOnboarding = MutableStateFlow(false)
+        private val wifiOnlyState = MutableStateFlow(true)
+        private val gridState = MutableStateFlow(true)
+        private val hasSeenOnboardingState = MutableStateFlow(false)
         private val _isDriveAuthorized = MutableStateFlow(false)
 
         override val themeMode: Flow<String?> = _themeMode.asStateFlow()
-        override val isWifiOnlyUpload: Flow<Boolean> = _isWifiOnly.asStateFlow()
-        override val isGridLayout: Flow<Boolean> = _isGrid.asStateFlow()
-        override val hasSeenDriveOnboarding: Flow<Boolean> = _hasSeenOnboarding.asStateFlow()
+        override val isWifiOnlyUpload: Flow<Boolean> = wifiOnlyState.asStateFlow()
+        override val isGridLayout: Flow<Boolean> = gridState.asStateFlow()
+        override val hasSeenDriveOnboarding: Flow<Boolean> = hasSeenOnboardingState.asStateFlow()
         override val isDriveAuthorized: Flow<Boolean> = _isDriveAuthorized.asStateFlow()
 
         override suspend fun setThemeMode(mode: String?) {
@@ -302,15 +302,15 @@ class SettingsViewModelTest {
         }
 
         override suspend fun setWifiOnlyUpload(wifiOnly: Boolean) {
-            _isWifiOnly.value = wifiOnly
+            wifiOnlyState.value = wifiOnly
         }
 
         override suspend fun setGridLayout(isGrid: Boolean) {
-            _isGrid.value = isGrid
+            gridState.value = isGrid
         }
 
         override suspend fun setSeenDriveOnboarding(seen: Boolean) {
-            _hasSeenOnboarding.value = seen
+            hasSeenOnboardingState.value = seen
         }
 
         override suspend fun setDriveAuthorized(authorized: Boolean) {
@@ -318,7 +318,7 @@ class SettingsViewModelTest {
         }
 
         override suspend fun clearUserPreferences() {
-            _hasSeenOnboarding.value = false
+            hasSeenOnboardingState.value = false
             _isDriveAuthorized.value = false
         }
     }

@@ -10,6 +10,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.work.WorkManager
 import androidx.work.await
 import com.example.spacebridgeapp.R
+import com.example.spacebridgeapp.core.data.drive.DriveRepository
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
 import com.example.spacebridgeapp.core.model.AppUser
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -17,6 +18,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
@@ -32,8 +34,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import com.example.spacebridgeapp.core.data.drive.DriveRepository
-import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import java.util.concurrent.CopyOnWriteArrayList
 
 class AuthRepositoryImpl(

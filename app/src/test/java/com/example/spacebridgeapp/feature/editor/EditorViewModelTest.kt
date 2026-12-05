@@ -321,10 +321,14 @@ class EditorViewModelTest {
             advanceUntilIdle()
 
             viewModel.onTitleChange("Daftar Belanja Offline")
-            val firstItemId = viewModel.uiState.value.items[0].id
+            val firstItemId =
+                viewModel.uiState.value.items[0]
+                    .id
             viewModel.onItemTextChange(firstItemId, "Beras 5kg")
             viewModel.onAddItem("Minyak Goreng 2L", afterIndex = 0)
-            val secondItemId = viewModel.uiState.value.items[1].id
+            val secondItemId =
+                viewModel.uiState.value.items[1]
+                    .id
             viewModel.onToggleItem(secondItemId)
 
             advanceTimeBy(850)

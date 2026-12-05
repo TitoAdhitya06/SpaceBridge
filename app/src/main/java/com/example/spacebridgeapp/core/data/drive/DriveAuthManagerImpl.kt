@@ -155,7 +155,14 @@ class DriveAuthManagerImpl(
             try {
                 val result = client.authorize(request).await()
                 val grantedScopesStr = result.grantedScopes.joinToString()
-                android.util.Log.d("DriveAuthManager", "getTokenSilently result: hasResolution=${result.hasResolution()}, pendingIntent=${result.pendingIntent != null}, hasToken=${!result.accessToken.isNullOrBlank()}, scopes=[$grantedScopesStr]")
+                val hasRes = result.hasResolution()
+                val hasPending = result.pendingIntent != null
+                val hasToken = !result.accessToken.isNullOrBlank()
+                android.util.Log.d(
+                    "DriveAuthManager",
+                    "getTokenSilently result: hasResolution=$hasRes, pendingIntent=$hasPending, " +
+                        "hasToken=$hasToken, scopes=[$grantedScopesStr]",
+                )
                 if (!result.hasResolution() && !result.accessToken.isNullOrBlank()) {
                     val token = result.accessToken!!
                     lastKnownToken = token

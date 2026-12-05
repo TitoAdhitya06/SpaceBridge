@@ -21,7 +21,6 @@ import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -571,14 +570,18 @@ class FilesRepositoryImpl(
                 progressMap
             }
 
-    private fun reconcileStalledUpload(fileId: String, uid: String) {
+    private fun reconcileStalledUpload(
+        fileId: String,
+        uid: String,
+    ) {
         val future = workManager.getWorkInfosForUniqueWork("upload-$fileId")
         future.addListener({
             try {
                 val workInfos = future.get()
-                val isWorking = workInfos.any {
-                    it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
-                }
+                val isWorking =
+                    workInfos.any {
+                        it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+                    }
                 if (!isWorking && workInfos.isNotEmpty()) {
                     firestore
                         .collection("users")

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,16 +47,15 @@ import com.example.spacebridgeapp.ui.theme.PANEL_EXIT_MS
 fun SpaceBridgeNavHost(
     navController: NavHostController = rememberNavController(),
     context: Context = LocalContext.current,
-    startDestination: Any =
-        if (context.appContainer.auth.currentUser != null) {
-            NotesRoute
-        } else {
-            LoginRoute
-        },
-    onFabClick: () -> Unit = { navController.navigate(EditorRoute(noteId = null)) },
+    startDestination: Any? = null,
+    onCreateNote: () -> Unit = { navController.navigate(EditorRoute(noteId = null)) },
     modifier: Modifier = Modifier,
 ) {
-    val container = context.appContainer
+    val container = remember(context) { context.appContainer }
+    val resolvedStartDestination =
+        remember(startDestination) {
+            startDestination ?: if (container.authRepository.currentUser.value != null) NotesRoute else LoginRoute
+        }
     val currentUser by container.authRepository.currentUser.collectAsStateWithLifecycle()
     val widthClass = rememberSpaceBridgeWidthClass()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -86,189 +87,183 @@ fun SpaceBridgeNavHost(
         }
     }
 
-    val navContent: @Composable () -> Unit = {
-        NavHost(
-            navController = navController,
-            startDestination = startDestination,
-            enterTransition = { fadeIn(animationSpec = tween(PANEL_ENTER_MS, easing = ControlEasing)) },
-            exitTransition = { fadeOut(animationSpec = tween(PANEL_EXIT_MS, easing = ControlEasing)) },
-            popEnterTransition = { fadeIn(animationSpec = tween(PANEL_ENTER_MS, easing = ControlEasing)) },
-            popExitTransition = { fadeOut(animationSpec = tween(PANEL_EXIT_MS, easing = ControlEasing)) },
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            composable<LoginRoute> {
-                val authViewModel: AuthViewModel =
-                    viewModel(
-                        factory =
-                            AuthViewModel.provideFactory(
-                                authRepository = container.authRepository,
-                                preferencesRepository = container.preferencesRepository,
-                                driveAuthManager = container.driveAuthManager,
-                            ),
-                    )
-                LoginScreen(
-                    viewModel = authViewModel,
-                    onNavigateToHome = {
-                        navController.navigate(NotesRoute) {
-                            popUpTo(LoginRoute) { inclusive = true }
-                        }
-                    },
-                    onNavigateToDriveOnboarding = {
-                        navController.navigate(DriveOnboardingRoute) {
-                            popUpTo(LoginRoute) { inclusive = true }
-                        }
-                    },
-                )
-            }
+    // Pertahankan NavHost dalam satu slot movableContentOf agar perubahan shell dan ukuran layar tidak membuatnya ulang.
+    val movableNavHost =
+        remember(navController, resolvedStartDestination) {
+            movableContentOf {
+                NavHost(
+                    navController = navController,
+                    startDestination = resolvedStartDestination,
+                    enterTransition = { fadeIn(animationSpec = tween(PANEL_ENTER_MS, easing = ControlEasing)) },
+                    exitTransition = { fadeOut(animationSpec = tween(PANEL_EXIT_MS, easing = ControlEasing)) },
+                    popEnterTransition = { fadeIn(animationSpec = tween(PANEL_ENTER_MS, easing = ControlEasing)) },
+                    popExitTransition = { fadeOut(animationSpec = tween(PANEL_EXIT_MS, easing = ControlEasing)) },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    composable<LoginRoute> {
+                        val authViewModel: AuthViewModel =
+                            viewModel(
+                                factory =
+                                    AuthViewModel.provideFactory(
+                                        authRepository = container.authRepository,
+                                        preferencesRepository = container.preferencesRepository,
+                                        driveAuthManager = container.driveAuthManager,
+                                    ),
+                            )
+                        LoginScreen(
+                            viewModel = authViewModel,
+                            onNavigateToHome = {
+                                navController.navigate(NotesRoute) {
+                                    popUpTo(LoginRoute) { inclusive = true }
+                                }
+                            },
+                            onNavigateToDriveOnboarding = {
+                                navController.navigate(DriveOnboardingRoute) {
+                                    popUpTo(LoginRoute) { inclusive = true }
+                                }
+                            },
+                        )
+                    }
 
-            composable<DriveOnboardingRoute> {
-                val authViewModel: AuthViewModel =
-                    viewModel(
-                        factory =
-                            AuthViewModel.provideFactory(
-                                authRepository = container.authRepository,
-                                preferencesRepository = container.preferencesRepository,
-                                driveAuthManager = container.driveAuthManager,
-                            ),
-                    )
-                DriveOnboardingScreen(
-                    viewModel = authViewModel,
-                    onNavigateToHome = {
-                        navController.navigate(NotesRoute) {
-                            popUpTo(DriveOnboardingRoute) { inclusive = true }
+                    composable<DriveOnboardingRoute> {
+                        val authViewModel: AuthViewModel =
+                            viewModel(
+                                factory =
+                                    AuthViewModel.provideFactory(
+                                        authRepository = container.authRepository,
+                                        preferencesRepository = container.preferencesRepository,
+                                        driveAuthManager = container.driveAuthManager,
+                                    ),
+                            )
+                        DriveOnboardingScreen(
+                            viewModel = authViewModel,
+                            onNavigateToHome = {
+                                navController.navigate(NotesRoute) {
+                                    popUpTo(DriveOnboardingRoute) { inclusive = true }
+                                }
+                            },
+                        )
+                    }
+
+                    composable<NotesRoute> { backStackEntry ->
+                        val notesViewModel: NotesViewModel =
+                            viewModel(
+                                factory =
+                                    NotesViewModel.provideFactory(
+                                        notesRepository = container.notesRepository,
+                                        networkObserver = container.networkObserver,
+                                        authRepository = container.authRepository,
+                                        legacyMigrator = container.legacyMigrator,
+                                        preferencesRepository = container.preferencesRepository,
+                                    ),
+                            )
+
+                        val trashedNoteId by backStackEntry.savedStateHandle
+                            .getStateFlow<String?>("trashed_note_id", null)
+                            .collectAsStateWithLifecycle()
+                        LaunchedEffect(trashedNoteId) {
+                            val noteId = trashedNoteId
+                            if (noteId != null) {
+                                notesViewModel.onNoteTrashedNotice(noteId)
+                                backStackEntry.savedStateHandle.remove<String>("trashed_note_id")
+                            }
                         }
-                    },
-                )
-            }
 
-            composable<NotesRoute> { backStackEntry ->
-                val notesViewModel: NotesViewModel =
-                    viewModel(
-                        factory =
-                            NotesViewModel.provideFactory(
-                                notesRepository = container.notesRepository,
-                                networkObserver = container.networkObserver,
-                                authRepository = container.authRepository,
-                                legacyMigrator = container.legacyMigrator,
-                            ),
-                    )
+                        NotesScreen(
+                            viewModel = notesViewModel,
+                            onNoteClick = { noteId ->
+                                navController.navigate(EditorRoute(noteId = noteId))
+                            },
+                            onCreateNote = onCreateNote,
+                            onCreateChecklist = {
+                                navController.navigate(EditorRoute(noteId = null, initialType = "checklist"))
+                            },
+                        )
+                    }
 
-                val trashedNoteId = backStackEntry.savedStateHandle.get<String>("trashed_note_id")
-                LaunchedEffect(trashedNoteId) {
-                    if (trashedNoteId != null) {
-                        notesViewModel.onNoteTrashedNotice(trashedNoteId)
-                        backStackEntry.savedStateHandle.remove<String>("trashed_note_id")
+                    composable<FilesRoute> {
+                        val filesViewModel: FilesViewModel =
+                            viewModel(
+                                factory =
+                                    FilesViewModel.provideFactory(
+                                        filesRepository = container.filesRepository,
+                                        driveAuthManager = container.driveAuthManager,
+                                        authRepository = container.authRepository,
+                                        networkObserver = container.networkObserver,
+                                    ),
+                            )
+                        FilesScreen(viewModel = filesViewModel)
+                    }
+
+                    composable<EditorRoute> { backStackEntry ->
+                        val editorRoute = backStackEntry.toRoute<EditorRoute>()
+                        val editorViewModel: EditorViewModel =
+                            viewModel(
+                                key = "editor_${editorRoute.noteId ?: "new"}_${editorRoute.initialType ?: "text"}",
+                                factory =
+                                    EditorViewModel.provideFactory(
+                                        notesRepository = container.notesRepository,
+                                        networkObserver = container.networkObserver,
+                                        noteId = editorRoute.noteId,
+                                        initialType = editorRoute.initialType,
+                                    ),
+                            )
+                        EditorScreen(
+                            viewModel = editorViewModel,
+                            onNavigateBack = { navController.popBackStack() },
+                            onNoteTrashed = { trashedId ->
+                                navController.previousBackStackEntry
+                                    ?.savedStateHandle
+                                    ?.set("trashed_note_id", trashedId)
+                                navController.popBackStack()
+                            },
+                        )
+                    }
+
+                    composable<TrashRoute> {
+                        val trashViewModel: TrashViewModel =
+                            viewModel(
+                                factory =
+                                    TrashViewModel.provideFactory(
+                                        notesRepository = container.notesRepository,
+                                        filesRepository = container.filesRepository,
+                                        authRepository = container.authRepository,
+                                    ),
+                            )
+                        TrashScreen(viewModel = trashViewModel)
+                    }
+
+                    composable<SettingsRoute> {
+                        val settingsViewModel: SettingsViewModel =
+                            viewModel(
+                                factory =
+                                    SettingsViewModel.provideFactory(
+                                        authRepository = container.authRepository,
+                                        preferencesRepository = container.preferencesRepository,
+                                        fileCacheManager = container.fileCacheManager,
+                                        networkObserver = container.networkObserver,
+                                        driveAuthManager = container.driveAuthManager,
+                                    ),
+                            )
+                        SettingsScreen(
+                            viewModel = settingsViewModel,
+                            onSignedOut = {
+                                navController.navigate(LoginRoute) {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            },
+                        )
                     }
                 }
-
-                NotesScreen(
-                    viewModel = notesViewModel,
-                    onNoteClick = { noteId ->
-                        navController.navigate(EditorRoute(noteId = noteId))
-                    },
-                    onCreateNote = onFabClick,
-                    onCreateChecklist = {
-                        navController.navigate(EditorRoute(noteId = null, initialType = "checklist"))
-                    },
-                    onNavigateToSettings = { navigateTopLevel(TopLevelDestination.SETTINGS) },
-                    onNavigateToTrash = { navigateTopLevel(TopLevelDestination.TRASH) },
-                )
-            }
-
-            composable<FilesRoute> {
-                val filesViewModel: FilesViewModel =
-                    viewModel(
-                        factory =
-                            FilesViewModel.provideFactory(
-                                filesRepository = container.filesRepository,
-                                driveAuthManager = container.driveAuthManager,
-                                authRepository = container.authRepository,
-                                networkObserver = container.networkObserver,
-                            ),
-                    )
-                FilesScreen(
-                    viewModel = filesViewModel,
-                    onNavigateToSettings = { navigateTopLevel(TopLevelDestination.SETTINGS) },
-                    onNavigateToTrash = { navigateTopLevel(TopLevelDestination.TRASH) },
-                )
-            }
-
-            composable<EditorRoute> { backStackEntry ->
-                val editorRoute = backStackEntry.toRoute<EditorRoute>()
-                val editorViewModel: EditorViewModel =
-                    viewModel(
-                        key = "editor_${editorRoute.noteId ?: "new"}_${editorRoute.initialType ?: "text"}",
-                        factory =
-                            EditorViewModel.provideFactory(
-                                notesRepository = container.notesRepository,
-                                networkObserver = container.networkObserver,
-                                noteId = editorRoute.noteId,
-                                initialType = editorRoute.initialType,
-                            ),
-                    )
-                EditorScreen(
-                    viewModel = editorViewModel,
-                    onNavigateBack = { navController.popBackStack() },
-                    onNoteTrashed = { trashedId ->
-                        navController.previousBackStackEntry
-                            ?.savedStateHandle
-                            ?.set("trashed_note_id", trashedId)
-                        navController.popBackStack()
-                    },
-                )
-            }
-
-            composable<TrashRoute> {
-                val trashViewModel: TrashViewModel =
-                    viewModel(
-                        factory =
-                            TrashViewModel.provideFactory(
-                                notesRepository = container.notesRepository,
-                                filesRepository = container.filesRepository,
-                                authRepository = container.authRepository,
-                            ),
-                    )
-                TrashScreen(
-                    viewModel = trashViewModel,
-                    onNavigateBack = { navController.popBackStack() },
-                )
-            }
-
-            composable<SettingsRoute> {
-                val settingsViewModel: SettingsViewModel =
-                    viewModel(
-                        factory =
-                            SettingsViewModel.provideFactory(
-                                authRepository = container.authRepository,
-                                preferencesRepository = container.preferencesRepository,
-                                fileCacheManager = container.fileCacheManager,
-                                networkObserver = container.networkObserver,
-                                driveAuthManager = container.driveAuthManager,
-                            ),
-                    )
-                SettingsScreen(
-                    viewModel = settingsViewModel,
-                    onNavigateBack = { navController.popBackStack() },
-                    onSignedOut = {
-                        navController.navigate(LoginRoute) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    },
-                )
             }
         }
-    }
 
-    if (topLevelDestination != null) {
-        AdaptiveNavigationShell(
-            currentDestination = topLevelDestination,
-            onDestinationSelected = navigateTopLevel,
-            user = currentUser,
-            widthClass = widthClass,
-            modifier = modifier,
-            content = navContent,
-        )
-    } else {
-        navContent()
-    }
+    AdaptiveNavigationShell(
+        currentDestination = topLevelDestination,
+        onDestinationSelected = navigateTopLevel,
+        user = currentUser,
+        widthClass = widthClass,
+        modifier = modifier,
+        content = movableNavHost,
+    )
 }

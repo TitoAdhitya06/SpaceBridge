@@ -3,6 +3,8 @@ package com.example.spacebridgeapp.feature.editor
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.data.notes.NoteChanges
 import com.example.spacebridgeapp.core.data.notes.NotesRepository
@@ -11,13 +13,13 @@ import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteStatus
 import com.example.spacebridgeapp.core.model.NoteType
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -51,17 +53,14 @@ data class EditorUiState(
 
     val charCount: Int
         get() = body.length
+
+    val isBlank: Boolean
+        get() = title.isBlank() && body.isBlank() && items.all { it.text.isBlank() }
 }
 
 sealed interface EditorEvent {
-    object NavigateBack : EditorEvent
-
     data class NoteTrashed(
         val noteId: String,
-    ) : EditorEvent
-
-    data class ShowToast(
-        val message: String,
     ) : EditorEvent
 }
 
@@ -98,14 +97,18 @@ class EditorViewModel(
         )
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<EditorEvent>()
-    val events: SharedFlow<EditorEvent> = _events.asSharedFlow()
+    private val _events = Channel<EditorEvent>(Channel.BUFFERED)
+    val events: Flow<EditorEvent> = _events.receiveAsFlow()
 
     private var autosaveJob: Job? = null
+
+    @Volatile
     private var hasPendingChanges = false
 
+    @Volatile
+    private var isTrashed = false
+
     init {
-        // Pantau status online
         viewModelScope.launch {
             networkObserver.isConnected.collect { connected ->
                 _uiState.update { current ->
@@ -122,7 +125,6 @@ class EditorViewModel(
             }
         }
 
-        // Jika mengedit catatan lama, pantau data dokumen Firestore
         if (!isNew) {
             viewModelScope.launch {
                 notesRepository.observeNote(effectiveNoteId).collect { note ->
@@ -147,18 +149,16 @@ class EditorViewModel(
                                         },
                                 )
                             } else {
-                                // Pembaruan metadata eksternal tanpa menimpa teks yang sedang diketik
                                 current.copy(
                                     updatedAt = note.updatedAt ?: current.updatedAt,
                                     attachmentIds = note.attachmentIds,
-                                    labelIds = note.labelIds,
+                                    labelIds = if (hasPendingChanges) current.labelIds else note.labelIds,
+                                    pinned = if (hasPendingChanges) current.pinned else note.pinned,
                                     saveStatus =
-                                        if (hasPendingChanges) {
-                                            EditorSaveStatus.SAVING
-                                        } else if (note.hasPendingWrites) {
-                                            EditorSaveStatus.SAVED_LOCAL
-                                        } else {
-                                            EditorSaveStatus.SAVED_CLOUD
+                                        when {
+                                            hasPendingChanges -> EditorSaveStatus.SAVING
+                                            note.hasPendingWrites -> EditorSaveStatus.SAVED_LOCAL
+                                            else -> EditorSaveStatus.SAVED_CLOUD
                                         },
                                 )
                             }
@@ -180,43 +180,32 @@ class EditorViewModel(
     }
 
     fun onTogglePin() {
-        val currentPinned = _uiState.value.pinned
-        _uiState.update { it.copy(pinned = !currentPinned) }
+        _uiState.update { it.copy(pinned = !it.pinned) }
         scheduleAutosave()
     }
 
     fun onConvertType() {
-        val currentState = _uiState.value
-        val newType =
-            if (currentState.type == NoteType.TEXT) {
-                NoteType.CHECKLIST
-            } else {
-                NoteType.TEXT
-            }
-
-        if (newType == NoteType.CHECKLIST) {
-            val lines =
-                currentState.body
-                    .lines()
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-            val newItems =
-                if (lines.isEmpty()) {
-                    listOf(ChecklistItem(id = UUID.randomUUID().toString(), text = ""))
-                } else {
-                    lines.map { ChecklistItem(id = UUID.randomUUID().toString(), text = it) }
-                }
-            _uiState.update {
-                it.copy(
+        _uiState.update { current ->
+            if (current.type == NoteType.TEXT) {
+                val lines =
+                    current.body
+                        .lines()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                val newItems =
+                    if (lines.isEmpty()) {
+                        listOf(ChecklistItem(id = UUID.randomUUID().toString(), text = ""))
+                    } else {
+                        lines.map { ChecklistItem(id = UUID.randomUUID().toString(), text = it) }
+                    }
+                current.copy(
                     type = NoteType.CHECKLIST,
                     body = "",
                     items = newItems,
                 )
-            }
-        } else {
-            val newBody = currentState.items.joinToString("\n") { it.text }
-            _uiState.update {
-                it.copy(
+            } else {
+                val newBody = current.items.joinToString("\n") { it.text }
+                current.copy(
                     type = NoteType.TEXT,
                     body = newBody,
                     items = emptyList(),
@@ -279,20 +268,18 @@ class EditorViewModel(
     fun onAddItem(
         text: String = "",
         afterIndex: Int? = null,
+        afterItemId: String? = null,
     ) {
         val newItem = ChecklistItem(id = UUID.randomUUID().toString(), text = text)
         _uiState.update { current ->
             val mutable = current.items.toMutableList()
-            if (afterIndex != null && afterIndex in 0..mutable.lastIndex) {
-                // Cari posisi asli di dalam daftar utuh
-                val activeItems = mutable.filter { !it.checked }
-                val targetActiveItem = activeItems.getOrNull(afterIndex)
-                if (targetActiveItem != null) {
-                    val realIndex = mutable.indexOfFirst { it.id == targetActiveItem.id }
-                    mutable.add(realIndex + 1, newItem)
-                } else {
-                    mutable.add(newItem)
+            val targetId =
+                afterItemId ?: afterIndex?.let { index ->
+                    mutable.filter { !it.checked }.getOrNull(index)?.id
                 }
+            val realIndex = targetId?.let { id -> mutable.indexOfFirst { it.id == id } } ?: -1
+            if (realIndex >= 0) {
+                mutable.add(realIndex + 1, newItem)
             } else {
                 mutable.add(newItem)
             }
@@ -327,27 +314,40 @@ class EditorViewModel(
     fun onMoveToTrash() {
         autosaveJob?.cancel()
         hasPendingChanges = false
+        isTrashed = true
         val currentState = _uiState.value
         val noteId = currentState.noteId
         if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
             notesRepository.setStatus(listOf(noteId), NoteStatus.TRASHED)
         }
         viewModelScope.launch {
-            _events.emit(EditorEvent.NoteTrashed(noteId))
+            _events.send(EditorEvent.NoteTrashed(noteId))
         }
     }
 
+    /**
+     * Dipanggil saat lifecycle ON_PAUSE: simpan perubahan tertunda tanpa menghapus catatan yang sedang dibuka.
+     */
+    fun flushPendingChanges() {
+        autosaveJob?.cancel()
+        if (isTrashed) return
+        val currentState = _uiState.value
+        if (!currentState.isBlank && hasPendingChanges) {
+            saveChanges()
+        }
+    }
+
+    /**
+     * Dipanggil saat keluar eksplisit dari editor atau saat ViewModel dibersihkan.
+     */
     fun flushAndCleanup() {
         autosaveJob?.cancel()
+        if (isTrashed) return
         val currentState = _uiState.value
-        val isBlank =
-            currentState.title.isBlank() &&
-                currentState.body.isBlank() &&
-                currentState.items.all { it.text.isBlank() }
-
-        if (isBlank) {
+        if (currentState.isBlank) {
             if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
                 notesRepository.deletePermanently(listOf(currentState.noteId))
+                _uiState.update { it.copy(hasCreatedDocumentInFirestore = false) }
             }
             hasPendingChanges = false
         } else if (hasPendingChanges) {
@@ -368,13 +368,8 @@ class EditorViewModel(
 
     private fun saveChanges() {
         val currentState = _uiState.value
-        val isBlank =
-            currentState.title.isBlank() &&
-                currentState.body.isBlank() &&
-                currentState.items.all { it.text.isBlank() }
-
         if (currentState.isNewNote && !currentState.hasCreatedDocumentInFirestore) {
-            if (isBlank) {
+            if (currentState.isBlank) {
                 hasPendingChanges = false
                 return
             }
@@ -431,15 +426,15 @@ class EditorViewModel(
             noteId: String?,
             initialType: String?,
         ): ViewModelProvider.Factory =
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            viewModelFactory {
+                initializer {
                     EditorViewModel(
                         notesRepository = notesRepository,
                         networkObserver = networkObserver,
                         initialNoteId = noteId,
                         initialTypeStr = initialType,
-                    ) as T
+                    )
+                }
             }
     }
 }

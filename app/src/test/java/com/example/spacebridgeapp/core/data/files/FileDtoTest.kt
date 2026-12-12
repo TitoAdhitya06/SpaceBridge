@@ -1,5 +1,6 @@
 package com.example.spacebridgeapp.core.data.files
 
+import com.example.spacebridgeapp.core.data.toTimestamp
 import com.example.spacebridgeapp.core.model.DriveFile
 import com.example.spacebridgeapp.core.model.FileCategory
 import com.example.spacebridgeapp.core.model.FileSource
@@ -12,7 +13,7 @@ import java.time.Instant
 
 class FileDtoTest {
     @Test
-    fun `test DriveFile to FileDto and back to DriveFile`() {
+    fun `test DriveFile toFirestoreMap and parseDriveFile round trip`() {
         val now = Instant.ofEpochSecond(1710000000, 500000000)
         val file =
             DriveFile(
@@ -35,23 +36,10 @@ class FileDtoTest {
                 hasPendingWrites = false,
             )
 
-        val dto = FileDto.fromDomain(file)
-        assertEquals("document.pdf", dto.name)
-        assertEquals("application/pdf", dto.mimeType)
-        assertEquals(1048576L, dto.sizeBytes)
-        assertEquals("document", dto.category)
-        assertEquals("drive", dto.source)
-        assertEquals("drive-id-999", dto.driveFileId)
-        assertEquals("https://drive.google.com/file/d/drive-id-999/view", dto.webViewLink)
-        assertNull(dto.externalUrl)
-        assertEquals("ready", dto.status)
-        assertEquals("device-123", dto.uploadDeviceId)
-        assertNull(dto.pendingDriveOp)
-        assertTrue(dto.shared)
-        assertNull(dto.trashedAt)
-        assertEquals(1, dto.schemaVersion)
+        val map = file.toFirestoreMap().toMutableMap()
+        map["updatedAt"] = now.toTimestamp()
 
-        val restored = dto.toDomain(id = "file-test-1", hasPendingWrites = true)
+        val restored = parseDriveFile(id = "file-test-1", data = map, hasPendingWrites = true)
         assertEquals("file-test-1", restored.id)
         assertEquals("document.pdf", restored.name)
         assertEquals("application/pdf", restored.mimeType)
@@ -174,18 +162,19 @@ class FileDtoTest {
     }
 
     @Test
-    fun `test toDomain handles all category and status string variants`() {
+    fun `test parseDriveFile handles all category and status string variants consistently`() {
         val categories =
             listOf(
-                "document" to FileCategory.DOCUMENT,
-                "DOCUMENT" to FileCategory.DOCUMENT,
-                "image" to FileCategory.IMAGE,
-                "spreadsheet" to FileCategory.SPREADSHEET,
-                "unknown" to FileCategory.OTHER,
+                Triple("document", "application/octet-stream", FileCategory.DOCUMENT),
+                Triple("DOCUMENT", "application/octet-stream", FileCategory.DOCUMENT),
+                Triple("image", "application/octet-stream", FileCategory.IMAGE),
+                Triple("spreadsheet", "application/octet-stream", FileCategory.SPREADSHEET),
+                Triple("unknown", "image/png", FileCategory.IMAGE),
+                Triple("unknown", "application/octet-stream", FileCategory.OTHER),
             )
-        for ((catStr, expectedCat) in categories) {
-            val dto = FileDto(category = catStr)
-            assertEquals(expectedCat, dto.toDomain("id").category)
+        for ((catStr, mime, expectedCat) in categories) {
+            val parsed = parseDriveFile("id", mapOf("category" to catStr, "mimeType" to mime))
+            assertEquals(expectedCat, parsed.category)
         }
 
         val statuses =
@@ -198,8 +187,8 @@ class FileDtoTest {
                 "other" to FileStatus.READY,
             )
         for ((statusStr, expectedStatus) in statuses) {
-            val dto = FileDto(status = statusStr)
-            assertEquals(expectedStatus, dto.toDomain("id").status)
+            val parsed = parseDriveFile("id", mapOf("status" to statusStr))
+            assertEquals(expectedStatus, parsed.status)
         }
     }
 }

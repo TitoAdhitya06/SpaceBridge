@@ -28,8 +28,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
@@ -51,9 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
@@ -73,6 +69,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.core.model.AppUser
@@ -82,21 +79,24 @@ import com.example.spacebridgeapp.core.model.NoteType
 import com.example.spacebridgeapp.feature.notes.components.ModernNoteCard
 import com.example.spacebridgeapp.ui.components.LocalShellBottomPadding
 import com.example.spacebridgeapp.ui.components.OrganicEmptyState
-import com.example.spacebridgeapp.ui.components.OrganicErrorBanner
 import com.example.spacebridgeapp.ui.components.OrganicLoadingState
 import com.example.spacebridgeapp.ui.components.OrganicOfflineBanner
 import com.example.spacebridgeapp.ui.components.OrganicPillChip
+import com.example.spacebridgeapp.ui.components.OrganicScreenScaffold
 import com.example.spacebridgeapp.ui.components.OrganicSearchField
 import com.example.spacebridgeapp.ui.components.OrganicSectionHeader
 import com.example.spacebridgeapp.ui.components.OrganicStatusPill
 import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
+import com.example.spacebridgeapp.ui.components.horizontalPadding
 import com.example.spacebridgeapp.ui.components.rememberSpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.theme.CONTROL_DURATION_MS
 import com.example.spacebridgeapp.ui.theme.ControlEasing
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeAppTheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 import com.example.spacebridgeapp.ui.theme.tactilePress
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalTime
@@ -107,33 +107,34 @@ fun NotesScreen(
     onNoteClick: (String) -> Unit,
     onCreateNote: () -> Unit = { onNoteClick("") },
     onCreateChecklist: () -> Unit = onCreateNote,
-    onNavigateToSettings: () -> Unit = {},
-    onNavigateToTrash: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
+        var snackbarJob: Job? = null
         viewModel.events.collect { event ->
-            when (event) {
-                is NotesEvent.ShowSnackbar -> snackbarHostState.showSnackbar(event.message)
-                is NotesEvent.ShowUndoSnackbar -> {
-                    withTimeoutOrNull(5000L) {
-                        val result =
-                            snackbarHostState.showSnackbar(
-                                message = event.message,
-                                actionLabel = "Urungkan",
-                                duration = SnackbarDuration.Indefinite,
-                            )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            viewModel.onRestoreNote(event.noteId)
+            snackbarJob?.cancel()
+            snackbarJob =
+                when (event) {
+                    is NotesEvent.ShowSnackbar -> launch { snackbarHostState.showSnackbar(event.message) }
+                    is NotesEvent.ShowUndoSnackbar ->
+                        launch {
+                            withTimeoutOrNull(5000L) {
+                                val result =
+                                    snackbarHostState.showSnackbar(
+                                        message = event.message,
+                                        actionLabel = "Urungkan",
+                                        duration = SnackbarDuration.Indefinite,
+                                    )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    viewModel.onRestoreNote(event.noteId)
+                                }
+                            }
+                            snackbarHostState.currentSnackbarData?.dismiss()
                         }
-                    }
-                    snackbarHostState.currentSnackbarData?.dismiss()
                 }
-                is NotesEvent.NavigateToEditor -> onNoteClick(event.noteId ?: "")
-            }
         }
     }
 
@@ -172,37 +173,23 @@ fun NotesContent(
     val shellBottomPadding = LocalShellBottomPadding.current
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val isCompact = widthClass == SpaceBridgeWidthClass.COMPACT
-    val horizontalPadding =
-        when (widthClass) {
-            SpaceBridgeWidthClass.COMPACT -> 16.dp
-            SpaceBridgeWidthClass.MEDIUM -> 24.dp
-            SpaceBridgeWidthClass.EXPANDED -> 32.dp
-        }
+    val horizontalPadding = widthClass.horizontalPadding
     val gridColumns =
         when (widthClass) {
             SpaceBridgeWidthClass.COMPACT -> StaggeredGridCells.Fixed(2)
             SpaceBridgeWidthClass.MEDIUM -> StaggeredGridCells.Fixed(2)
             SpaceBridgeWidthClass.EXPANDED -> StaggeredGridCells.Fixed(3)
         }
+    val activeColumns = if (uiState.isGridLayout) gridColumns else StaggeredGridCells.Fixed(1)
 
     var isSearchExpanded by remember { mutableStateOf(uiState.searchQuery.isNotEmpty()) }
     var isFabMenuOpen by remember { mutableStateOf(false) }
 
     val contentBottomPadding = navBarBottomPadding + shellBottomPadding + if (isCompact) 92.dp else 28.dp
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = colors.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier =
-                    Modifier
-                        .navigationBarsPadding()
-                        .padding(bottom = shellBottomPadding),
-            )
-        },
+    OrganicScreenScaffold(
+        snackbarHostState = snackbarHostState,
+        modifier = modifier,
     ) { innerPadding ->
         Box(
             modifier =
@@ -210,9 +197,15 @@ fun NotesContent(
                     .fillMaxSize()
                     .padding(innerPadding),
         ) {
-            if (uiState.isGridLayout) {
+            Box(
+                modifier =
+                    Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
                 LazyVerticalStaggeredGrid(
-                    columns = gridColumns,
+                    columns = activeColumns,
                     verticalItemSpacing = 12.dp,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding =
@@ -225,7 +218,7 @@ fun NotesContent(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .statusBarsPadding(),
+                            .widthIn(max = if (uiState.isGridLayout) Dp.Unspecified else 780.dp),
                     overscrollEffect = null,
                 ) {
                     item(key = "notes_top_header", span = StaggeredGridItemSpan.FullLine) {
@@ -305,112 +298,6 @@ fun NotesContent(
                                         onPinClick = { onTogglePin(note.id, note.pinned) },
                                         onDeleteClick = { onDeleteNote(note.id) },
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding =
-                            PaddingValues(
-                                start = horizontalPadding,
-                                end = horizontalPadding,
-                                top = 12.dp,
-                                bottom = contentBottomPadding,
-                            ),
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .widthIn(max = 780.dp),
-                        overscrollEffect = null,
-                    ) {
-                        item(key = "notes_top_header") {
-                            NotesWorkspaceHeader(
-                                uiState = uiState,
-                                isCompact = isCompact,
-                                isSearchExpanded = isSearchExpanded || uiState.searchQuery.isNotEmpty(),
-                                onToggleSearch = {
-                                    if (isSearchExpanded && uiState.searchQuery.isNotEmpty()) {
-                                        onSearchQueryChange("")
-                                    }
-                                    isSearchExpanded = !isSearchExpanded
-                                },
-                                onSearchQueryChange = onSearchQueryChange,
-                                onFilterSelected = onFilterSelected,
-                                onToggleLayout = onToggleLayout,
-                                onCreateNote = onCreateNote,
-                                onCreateChecklist = onCreateChecklist,
-                            )
-                        }
-
-                        when {
-                            uiState.isLoading && uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
-                                item(key = "notes_loading") {
-                                    OrganicLoadingState(label = "Memuat catatan...")
-                                }
-                            }
-
-                            uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
-                                item(key = "notes_empty") {
-                                    NotesEmptyBlock(
-                                        hasFilterOrSearch =
-                                            uiState.searchQuery.isNotBlank() || uiState.selectedFilter != NoteFilter.All,
-                                        searchQuery = uiState.searchQuery,
-                                        onResetFilter = {
-                                            onSearchQueryChange("")
-                                            onFilterSelected(NoteFilter.All)
-                                            isSearchExpanded = false
-                                        },
-                                        onCreateNote = onCreateNote,
-                                    )
-                                }
-                            }
-
-                            else -> {
-                                if (uiState.pinnedNotes.isNotEmpty()) {
-                                    item(key = "pinned_header") {
-                                        OrganicSectionHeader(
-                                            title = "Disematkan",
-                                            trailingLabel = "${uiState.pinnedNotes.size}",
-                                            icon = Icons.Default.PushPin,
-                                        )
-                                    }
-                                    items(uiState.pinnedNotes, key = { it.id }) { note ->
-                                        ModernNoteCard(
-                                            note = note,
-                                            onClick = { onNoteClick(note.id) },
-                                            onPinClick = { onTogglePin(note.id, note.pinned) },
-                                            onDeleteClick = { onDeleteNote(note.id) },
-                                        )
-                                    }
-                                }
-
-                                if (uiState.otherNotes.isNotEmpty()) {
-                                    if (uiState.pinnedNotes.isNotEmpty()) {
-                                        item(key = "other_header") {
-                                            OrganicSectionHeader(
-                                                title = "Lainnya",
-                                                trailingLabel = "${uiState.otherNotes.size}",
-                                            )
-                                        }
-                                    }
-                                    items(uiState.otherNotes, key = { it.id }) { note ->
-                                        ModernNoteCard(
-                                            note = note,
-                                            onClick = { onNoteClick(note.id) },
-                                            onPinClick = { onTogglePin(note.id, note.pinned) },
-                                            onDeleteClick = { onDeleteNote(note.id) },
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -741,16 +628,6 @@ private fun NotesWorkspaceHeader(
             exit = fadeOut(),
         ) {
             OrganicOfflineBanner()
-        }
-
-        AnimatedVisibility(
-            visible = uiState.errorMessage != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-        ) {
-            uiState.errorMessage?.let { msg ->
-                OrganicErrorBanner(message = msg)
-            }
         }
 
         Row(

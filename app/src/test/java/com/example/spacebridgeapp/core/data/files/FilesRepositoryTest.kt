@@ -42,6 +42,7 @@ class FilesRepositoryTest {
                 firestoreProvider = { unsafe.allocateInstance(FirebaseFirestore::class.java) as FirebaseFirestore },
                 preferencesRepository = fakePreferencesRepository,
                 driveRepository = fakeDriveRepository,
+                uidFlow = kotlinx.coroutines.flow.flowOf(null),
             )
     }
 
@@ -103,9 +104,11 @@ class FilesRepositoryTest {
     }
 
     @Test
-    fun `test retryUpload does not crash when unauthenticated`() {
-        repository.retryUpload("file-123")
-    }
+    fun `test retryUpload fails cleanly when unauthenticated`() =
+        runTest {
+            val result = repository.retryUpload("file-123")
+            org.junit.Assert.assertTrue(result.isFailure)
+        }
 }
 
 class FakeDriveRepository : DriveRepository {

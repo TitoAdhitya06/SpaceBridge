@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -29,9 +31,40 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val signingPropsFile = rootProject.file("signing.properties")
+    val signingProps =
+        Properties().apply {
+            if (signingPropsFile.exists()) {
+                signingPropsFile.inputStream().use { load(it) }
+            }
+        }
+    val releaseStoreFile = signingProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    val releaseStorePassword = signingProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
+    val releaseKeyAlias = signingProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = signingProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
+    val hasValidReleaseSigning =
+        releaseStoreFile != null &&
+            releaseStorePassword != null &&
+            releaseKeyAlias != null &&
+            releaseKeyPassword != null
+
+    if (hasValidReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
+            if (hasValidReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

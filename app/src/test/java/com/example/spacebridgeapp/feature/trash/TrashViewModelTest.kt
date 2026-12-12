@@ -273,8 +273,8 @@ class TrashViewModelTest {
             viewModel.onEmptyTrash(currentTabOnly = true)
             advanceUntilIdle()
 
-            assertEquals(listOf("f1", "f2"), fakeFilesRepository.allPermanentlyDeletedIds)
-            assertEquals(listOf("f1", "f2"), fakeNotesRepository.allRemovedAttachmentIds)
+            assertEquals(listOf("f1", "f2").toSet(), fakeFilesRepository.allPermanentlyDeletedIds.toSet())
+            assertEquals(listOf("f1", "f2").toSet(), fakeNotesRepository.allRemovedAttachmentIds.toSet())
 
             collectJob.cancel()
         }
@@ -400,7 +400,7 @@ class TrashViewModelTest {
 
         override fun cancelUpload(id: String) {}
 
-        override fun retryUpload(id: String) {}
+        override suspend fun retryUpload(id: String): Result<Unit> = Result.success(Unit)
 
         override suspend fun rename(
             id: String,

@@ -12,6 +12,14 @@ enum class SpaceBridgeWidthClass {
     EXPANDED,
 }
 
+val SpaceBridgeWidthClass.horizontalPadding: Dp
+    get() =
+        when (this) {
+            SpaceBridgeWidthClass.COMPACT -> 16.dp
+            SpaceBridgeWidthClass.MEDIUM -> 24.dp
+            SpaceBridgeWidthClass.EXPANDED -> 32.dp
+        }
+
 @Composable
 fun rememberSpaceBridgeWidthClass(): SpaceBridgeWidthClass {
     val screenWidthDp = LocalConfiguration.current.screenWidthDp

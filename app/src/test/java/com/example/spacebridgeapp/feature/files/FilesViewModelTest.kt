@@ -76,7 +76,6 @@ class FilesViewModelTest {
             val file1 = createFile(id = "f1", name = "dokumen.pdf", category = FileCategory.DOCUMENT)
             val file2 = createFile(id = "f2", name = "gambar.png", category = FileCategory.IMAGE)
             fakeFilesRepository.emitFiles(listOf(file1, file2))
-            fakeFilesRepository.summary = StorageSummary(2, 3000L)
             viewModel.refresh()
             advanceUntilIdle()
 
@@ -92,7 +91,8 @@ class FilesViewModelTest {
             assertEquals("test@example.com", state.userEmail)
             assertTrue(state.isDriveAuthorized)
             assertEquals(2, state.storageSummary.fileCount)
-            assertEquals(3000L, state.storageSummary.totalSizeBytes)
+            assertEquals(2048L, state.storageSummary.totalSizeBytes)
+            assertTrue(fakeFilesRepository.reconcileCalled)
 
             collectJob.cancel()
         }
@@ -455,6 +455,7 @@ class FilesViewModelTest {
         var lastSharedId: String? = null
         var lastDownloadedId: String? = null
         var lastOpenedId: String? = null
+        var reconcileCalled = false
 
         fun emitFiles(files: List<DriveFile>) {
             filesFlow.value = files
@@ -474,8 +475,9 @@ class FilesViewModelTest {
             lastCanceledId = id
         }
 
-        override fun retryUpload(id: String) {
+        override suspend fun retryUpload(id: String): Result<Unit> {
             lastRetriedId = id
+            return Result.success(Unit)
         }
 
         override suspend fun rename(
@@ -515,7 +517,10 @@ class FilesViewModelTest {
             return Result.success(Unit)
         }
 
-        override suspend fun reconcile(force: Boolean): Result<ReconcileReport> = Result.success(ReconcileReport(0, 0, 0))
+        override suspend fun reconcile(force: Boolean): Result<ReconcileReport> {
+            reconcileCalled = true
+            return Result.success(ReconcileReport(0, 0, 0))
+        }
 
         override fun observeUploadProgress(): Flow<Map<String, Float>> = progressFlow
 

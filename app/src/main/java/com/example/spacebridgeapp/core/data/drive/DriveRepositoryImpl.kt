@@ -1,10 +1,10 @@
 package com.example.spacebridgeapp.core.data.drive
 
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.ResponseBody
 import retrofit2.HttpException
@@ -12,52 +12,53 @@ import retrofit2.HttpException
 class DriveRepositoryImpl(
     private val driveApi: DriveApi,
     private val driveAuthManager: DriveAuthManager,
-    private val auth: FirebaseAuth? = null,
-    private val firestoreProvider: (() -> FirebaseFirestore)? = null,
+    private val userKeyProvider: () -> String? = { null },
+    private val onRootFolderResolved: (suspend (String) -> Unit)? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : DriveRepository {
+    private val rootFolderMutex = Mutex()
+
     @Volatile
     private var cachedRootFolderId: String? = null
 
     @Volatile
     private var cachedRootFolderUid: String? = null
 
+    override fun clearCachedFolder() {
+        cachedRootFolderId = null
+        cachedRootFolderUid = null
+    }
+
     private suspend fun <T> withAuth(block: suspend (authHeader: String) -> T): Result<T> =
         withContext(dispatcher) {
-            val token =
-                driveAuthManager.getTokenSilently()
-                    ?: return@withContext Result.failure(DriveNeedsConsentException("Token otorisasi Drive tidak tersedia"))
+            repeat(2) { attempt ->
+                val token =
+                    driveAuthManager.getTokenSilently()
+                        ?: return@withContext Result.failure(
+                            DriveNeedsConsentException(
+                                if (attempt == 0) {
+                                    "Token otorisasi Drive tidak tersedia"
+                                } else {
+                                    "Izin Google Drive dibutuhkan"
+                                },
+                            ),
+                        )
 
-            try {
-                Result.success(block("Bearer $token"))
-            } catch (e: HttpException) {
-                if (e.code() == 401) {
-                    driveAuthManager.invalidateToken(token)
-                    val retryToken =
-                        driveAuthManager.getTokenSilently()
-                            ?: return@withContext Result.failure(DriveNeedsConsentException("Izin Google Drive dibutuhkan"))
-
-                    try {
-                        Result.success(block("Bearer $retryToken"))
-                    } catch (retryHttp: HttpException) {
-                        if (retryHttp.code() == 401) {
-                            Result.failure(DriveNeedsConsentException("Izin Google Drive dibutuhkan"))
-                        } else {
-                            Result.failure(mapDriveException(retryHttp))
-                        }
-                    } catch (retryEx: CancellationException) {
-                        throw retryEx
-                    } catch (retryEx: Exception) {
-                        Result.failure(mapDriveException(retryEx))
+                try {
+                    return@withContext Result.success(block("Bearer $token"))
+                } catch (e: HttpException) {
+                    if (e.code() == 401 && attempt == 0) {
+                        driveAuthManager.invalidateToken(token)
+                    } else {
+                        return@withContext Result.failure(mapDriveException(e))
                     }
-                } else {
-                    Result.failure(mapDriveException(e))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@withContext Result.failure(mapDriveException(e))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(mapDriveException(e))
             }
+            Result.failure(DriveNeedsConsentException("Izin Google Drive dibutuhkan"))
         }
 
     override suspend fun findRootFolder(): Result<String?> =
@@ -75,49 +76,56 @@ class DriveRepositoryImpl(
 
     override suspend fun getOrCreateRootFolder(): Result<String> =
         withContext(dispatcher) {
-            val currentUid = auth?.currentUser?.uid
-            val cachedId = cachedRootFolderId
-            if (!cachedId.isNullOrBlank() && cachedRootFolderUid == currentUid) {
-                return@withContext Result.success(cachedId)
+            val currentUid = userKeyProvider()
+            val fastCached = cachedRootFolderId
+            if (!fastCached.isNullOrBlank() && cachedRootFolderUid == currentUid) {
+                return@withContext Result.success(fastCached)
             }
 
-            val findResult = findRootFolder()
-            findResult.fold(
-                onSuccess = { existingId ->
-                    if (!existingId.isNullOrBlank()) {
-                        cachedRootFolderId = existingId
-                        cachedRootFolderUid = currentUid
-                        updateFirestoreFolderId(existingId)
-                        Result.success(existingId)
-                    } else {
-                        val createResult =
-                            withAuth { authHeader ->
-                                val request =
-                                    CreateFileRequest(
-                                        name = "SpaceBridge",
-                                        mimeType = "application/vnd.google-apps.folder",
-                                        appProperties = mapOf("spacebridge" to "root"),
-                                    )
-                                val created =
-                                    driveApi.createFile(
-                                        auth = authHeader,
-                                        fields = "id,name,mimeType,appProperties",
-                                        request = request,
-                                    )
-                                created.id
-                            }
-                        createResult.onSuccess { newId ->
-                            cachedRootFolderId = newId
+            rootFolderMutex.withLock {
+                val lockedCached = cachedRootFolderId
+                if (!lockedCached.isNullOrBlank() && cachedRootFolderUid == currentUid) {
+                    return@withLock Result.success(lockedCached)
+                }
+
+                val findResult = findRootFolder()
+                findResult.fold(
+                    onSuccess = { existingId ->
+                        if (!existingId.isNullOrBlank()) {
+                            cachedRootFolderId = existingId
                             cachedRootFolderUid = currentUid
-                            updateFirestoreFolderId(newId)
+                            notifyRootFolderResolved(existingId)
+                            Result.success(existingId)
+                        } else {
+                            val createResult =
+                                withAuth { authHeader ->
+                                    val request =
+                                        CreateFileRequest(
+                                            name = "SpaceBridge",
+                                            mimeType = "application/vnd.google-apps.folder",
+                                            appProperties = mapOf("spacebridge" to "root"),
+                                        )
+                                    val created =
+                                        driveApi.createFile(
+                                            auth = authHeader,
+                                            fields = "id,name,mimeType,appProperties",
+                                            request = request,
+                                        )
+                                    created.id
+                                }
+                            createResult.onSuccess { newId ->
+                                cachedRootFolderId = newId
+                                cachedRootFolderUid = currentUid
+                                notifyRootFolderResolved(newId)
+                            }
+                            createResult
                         }
-                        createResult
-                    }
-                },
-                onFailure = { error ->
-                    Result.failure(error)
-                },
-            )
+                    },
+                    onFailure = { error ->
+                        Result.failure(error)
+                    },
+                )
+            }
         }
 
     override suspend fun listFilesInFolder(
@@ -255,11 +263,11 @@ class DriveRepositoryImpl(
                 ).storageQuota
         }
 
-    private suspend fun updateFirestoreFolderId(folderId: String) {
+    private suspend fun notifyRootFolderResolved(folderId: String) {
         try {
-            val uid = auth?.currentUser?.uid ?: return
-            val currentFirestore = firestoreProvider?.invoke() ?: return
-            currentFirestore.collection("users").document(uid).update("driveFolderId", folderId)
+            onRootFolderResolved?.invoke(folderId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
     }
@@ -278,30 +286,43 @@ class DriveRepositoryImpl(
                 ""
             }
 
-        android.util.Log.e("DriveRepository", "HTTP error $code from Google Drive API: $errorBody")
+        android.util.Log.e("DriveRepository", "HTTP error $code from Google Drive API")
+        return mapDriveHttpError(code = code, errorBody = errorBody, fallbackMessage = throwable.message(), cause = throwable)
+    }
 
-        return when {
-            code == 401 -> DriveNeedsConsentException("Izin Google Drive dibutuhkan")
-            code == 403 &&
-                (
-                    errorBody.contains("SERVICE_DISABLED", ignoreCase = true) ||
-                        errorBody.contains("has not been used in project", ignoreCase = true) ||
-                        errorBody.contains("accessNotConfigured", ignoreCase = true)
-                ) ->
-                DriveApiDisabledException("Google Drive API belum diaktifkan pada konsol pengembang")
-            code == 403 &&
-                (errorBody.contains("storageQuotaExceeded", ignoreCase = true) || errorBody.contains("quota", ignoreCase = true)) ->
-                DriveQuotaExceededException("Penyimpanan Google Drive penuh")
-            code == 403 &&
-                (
-                    errorBody.contains("rateLimitExceeded", ignoreCase = true) ||
-                        errorBody.contains("userRateLimitExceeded", ignoreCase = true)
-                ) ->
-                DriveRateLimitException("Batas kecepatan Google Drive tercapai")
-            code == 429 -> DriveRateLimitException("Batas kecepatan Google Drive tercapai")
-            code == 404 -> DriveFileNotFoundException("File tidak ditemukan di Google Drive")
-            code in 500..599 -> DriveServerException("Server Google Drive mengalami masalah ($code)")
-            else -> DriveException(throwable.message().takeIf { it.isNotBlank() } ?: "Kesalahan Google Drive ($code)", throwable)
-        }
+    companion object {
+        fun mapDriveHttpError(
+            code: Int,
+            errorBody: String,
+            fallbackMessage: String? = null,
+            cause: Throwable? = null,
+        ): DriveException =
+            when {
+                code == 401 -> DriveNeedsConsentException("Izin Google Drive dibutuhkan")
+                code == 403 &&
+                    (
+                        errorBody.contains("SERVICE_DISABLED", ignoreCase = true) ||
+                            errorBody.contains("has not been used in project", ignoreCase = true) ||
+                            errorBody.contains("accessNotConfigured", ignoreCase = true)
+                    ) ->
+                    DriveApiDisabledException("Google Drive API belum diaktifkan pada konsol pengembang")
+                code == 403 &&
+                    (errorBody.contains("storageQuotaExceeded", ignoreCase = true) || errorBody.contains("quota", ignoreCase = true)) ->
+                    DriveQuotaExceededException("Penyimpanan Google Drive penuh")
+                code == 403 &&
+                    (
+                        errorBody.contains("rateLimitExceeded", ignoreCase = true) ||
+                            errorBody.contains("userRateLimitExceeded", ignoreCase = true)
+                    ) ->
+                    DriveRateLimitException("Batas kecepatan Google Drive tercapai")
+                code == 429 -> DriveRateLimitException("Batas kecepatan Google Drive tercapai")
+                code == 404 -> DriveFileNotFoundException("File tidak ditemukan di Google Drive")
+                code in 500..599 -> DriveServerException("Server Google Drive mengalami masalah ($code)")
+                else ->
+                    DriveException(
+                        fallbackMessage?.takeIf { it.isNotBlank() } ?: "Kesalahan Google Drive ($code)",
+                        cause,
+                    )
+            }
     }
 }

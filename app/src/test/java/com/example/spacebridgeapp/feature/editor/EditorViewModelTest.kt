@@ -159,7 +159,7 @@ class EditorViewModelTest {
             viewModel.onTitleChange("Catatan Cepat")
             assertNull(fakeNotesRepository.createdNote)
 
-            // Flush langsung dipanggil (misal back press atau onPause)
+            // Flush langsung dipanggil saat keluar dari editor
             viewModel.flushAndCleanup()
 
             assertNotNull(fakeNotesRepository.createdNote)
@@ -204,6 +204,34 @@ class EditorViewModelTest {
             viewModel.flushAndCleanup()
 
             assertTrue(fakeNotesRepository.deletedNoteIds.contains("generated-id"))
+        }
+
+    @Test
+    fun `test flushPendingChanges on pause does not delete blank open note`() =
+        runTest(testDispatcher) {
+            val existingNote =
+                Note(
+                    id = "note-existing",
+                    type = NoteType.TEXT,
+                    title = "Judul Lama",
+                    body = "Isi Lama",
+                )
+            fakeNotesRepository.setExistingNote(existingNote)
+
+            val viewModel =
+                EditorViewModel(
+                    notesRepository = fakeNotesRepository,
+                    networkObserver = fakeNetworkObserver,
+                    initialNoteId = "note-existing",
+                    initialTypeStr = null,
+                )
+            advanceUntilIdle()
+
+            viewModel.onTitleChange("")
+            viewModel.onBodyChange("")
+            viewModel.flushPendingChanges()
+
+            assertTrue(fakeNotesRepository.deletedNoteIds.isEmpty())
         }
 
     @Test

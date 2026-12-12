@@ -1,33 +1,44 @@
 package com.example.spacebridgeapp.core.data.files
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.work.ExistingWorkPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.example.spacebridgeapp.core.data.commitChunkedBatch
+import com.example.spacebridgeapp.core.data.currentUidFlow
 import com.example.spacebridgeapp.core.data.drive.DriveRepository
 import com.example.spacebridgeapp.core.data.drive.StorageQuota
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
+import com.example.spacebridgeapp.core.data.toTimestamp
 import com.example.spacebridgeapp.core.model.DriveFile
 import com.example.spacebridgeapp.core.model.FileSource
 import com.example.spacebridgeapp.core.model.FileStatus
 import com.example.spacebridgeapp.core.util.categorizeMimeType
 import com.example.spacebridgeapp.core.work.UploadWorker
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,99 +46,106 @@ import java.io.FileOutputStream
 import java.time.Instant
 import java.util.UUID
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class FilesRepositoryImpl(
     private val context: Context,
     private val auth: FirebaseAuth,
     private val firestoreProvider: () -> FirebaseFirestore,
     private val preferencesRepository: PreferencesRepository,
     private val driveRepository: DriveRepository,
+    private val uidFlow: Flow<String?> = auth.currentUidFlow(),
     workManager: WorkManager? = null,
 ) : FilesRepository {
     private val localUriPrefs by lazy {
-        context.getSharedPreferences("spacebridge_local_file_uris", Context.MODE_PRIVATE)
+        context.getSharedPreferences(LOCAL_URI_PREFS_NAME, Context.MODE_PRIVATE)
     }
     private val firestore get() = firestoreProvider()
     private val workManager: WorkManager by lazy {
         workManager ?: WorkManager.getInstance(context)
     }
 
+    private fun userFilesCollection(uid: String) =
+        firestore
+            .collection("users")
+            .document(uid)
+            .collection("files")
+
+    override fun clearLocalData() {
+        try {
+            localUriPrefs.edit().clear().apply()
+        } catch (_: Exception) {
+        }
+    }
+
     override fun observeFiles(trashed: Boolean): Flow<List<DriveFile>> =
-        callbackFlow {
-            val uid = auth.currentUser?.uid
+        uidFlow.flatMapLatest { uid ->
             if (uid.isNullOrBlank()) {
-                trySend(emptyList())
-                close()
-                return@callbackFlow
-            }
+                flowOf(emptyList())
+            } else {
+                callbackFlow {
+                    val query =
+                        if (trashed) {
+                            userFilesCollection(uid)
+                                .whereEqualTo("status", FileStatus.TRASHED.toFirestoreValue())
+                        } else {
+                            userFilesCollection(uid)
+                                .whereIn(
+                                    "status",
+                                    listOf(
+                                        FileStatus.READY.toFirestoreValue(),
+                                        FileStatus.UPLOADING.toFirestoreValue(),
+                                        FileStatus.FAILED.toFirestoreValue(),
+                                        FileStatus.MISSING.toFirestoreValue(),
+                                    ),
+                                )
+                        }
 
-            val query =
-                if (trashed) {
-                    firestore
-                        .collection("users")
-                        .document(uid)
-                        .collection("files")
-                        .whereEqualTo("status", "trashed")
-                } else {
-                    firestore
-                        .collection("users")
-                        .document(uid)
-                        .collection("files")
-                        .whereIn("status", listOf("ready", "uploading", "failed", "missing"))
-                }
-
-            val registration =
-                query.addSnapshotListener { snapshot, error ->
-                    if (error != null) {
-                        android.util.Log.e("FilesRepository", "Firestore observeFiles error: ${error.message}", error)
-                        trySend(emptyList())
-                        return@addSnapshotListener
-                    }
-                    if (snapshot != null) {
-                        val files = snapshot.documents.mapNotNull { it.toDriveFile() }
-                        for (file in files) {
-                            if (file.status == FileStatus.UPLOADING) {
-                                reconcileStalledUpload(file.id, uid)
+                    val registration =
+                        query.addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                android.util.Log.e("FilesRepository", "Firestore observeFiles error: ${error.message}", error)
+                                trySend(emptyList())
+                                return@addSnapshotListener
+                            }
+                            if (snapshot != null) {
+                                val files = snapshot.documents.mapNotNull { it.toDriveFile() }
+                                val sorted =
+                                    if (trashed) {
+                                        files.sortedWith(compareByDescending(nullsLast()) { it.trashedAt })
+                                    } else {
+                                        files.sortedWith(compareByDescending(nullsLast()) { it.createdAt })
+                                    }
+                                trySend(sorted)
                             }
                         }
-                        val sorted =
-                            if (trashed) {
-                                files.sortedWith(compareByDescending(nullsLast()) { it.trashedAt })
-                            } else {
-                                files.sortedWith(compareByDescending(nullsLast()) { it.createdAt })
-                            }
-                        trySend(sorted)
+
+                    awaitClose {
+                        registration.remove()
                     }
                 }
-
-            awaitClose {
-                registration.remove()
             }
         }
 
     override fun observeFile(id: String): Flow<DriveFile?> =
-        callbackFlow {
-            val uid = auth.currentUser?.uid
+        uidFlow.flatMapLatest { uid ->
             if (uid.isNullOrBlank()) {
-                trySend(null)
-                close()
-                return@callbackFlow
-            }
+                flowOf(null)
+            } else {
+                callbackFlow {
+                    val registration =
+                        userFilesCollection(uid)
+                            .document(id)
+                            .addSnapshotListener { snapshot, error ->
+                                if (error != null) {
+                                    return@addSnapshotListener
+                                }
+                                trySend(snapshot?.toDriveFile())
+                            }
 
-            val registration =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
-                    .addSnapshotListener { snapshot, error ->
-                        if (error != null) {
-                            return@addSnapshotListener
-                        }
-                        trySend(snapshot?.toDriveFile())
+                    awaitClose {
+                        registration.remove()
                     }
-
-            awaitClose {
-                registration.remove()
+                }
             }
         }
 
@@ -135,7 +153,6 @@ class FilesRepositoryImpl(
         val uid = auth.currentUser?.uid ?: return UploadEnqueueResult(0, uris.size)
         val isWifiOnly = preferencesRepository.isWifiOnlyUpload.first()
 
-        // Periksa sisa kapasitas Google Drive pengguna
         val quota = driveRepository.getStorageQuota().getOrNull()
         var remainingBytes = calculateRemainingQuota(quota)
 
@@ -150,7 +167,6 @@ class FilesRepositoryImpl(
                 continue
             }
 
-            // Tolak berkas jika ukuran melebihi sisa kapasitas Google Drive
             val currentRemaining = remainingBytes
             if (currentRemaining != null && fileMeta.sizeBytes > currentRemaining) {
                 failed++
@@ -158,21 +174,18 @@ class FilesRepositoryImpl(
                 continue
             }
 
-            // Kurangi estimasi sisa kuota untuk berkas berikutnya dalam antrean ini
             if (remainingBytes != null) {
                 remainingBytes = (remainingBytes - fileMeta.sizeBytes).coerceAtLeast(0L)
             }
 
             val fileId = UUID.randomUUID().toString()
-            val category = categorizeMimeType(fileMeta.mimeType)
-
             val newFile =
                 DriveFile(
                     id = fileId,
                     name = fileMeta.name,
                     mimeType = fileMeta.mimeType,
                     sizeBytes = fileMeta.sizeBytes,
-                    category = category,
+                    category = categorizeMimeType(fileMeta.mimeType),
                     source = FileSource.DRIVE,
                     status = FileStatus.UPLOADING,
                     createdAt = Instant.now(),
@@ -180,6 +193,12 @@ class FilesRepositoryImpl(
                 )
 
             try {
+                // Tulis metadata Firestore sebelum mendaftarkan worker agar update status tidak mengalami race condition.
+                userFilesCollection(uid)
+                    .document(fileId)
+                    .set(newFile.toFirestoreMap())
+                    .await()
+
                 localUriPrefs.edit().putString(fileId, uri.toString()).apply()
                 val workRequest =
                     UploadWorker.createWorkRequest(
@@ -198,18 +217,11 @@ class FilesRepositoryImpl(
                     workRequest,
                 )
 
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(fileId)
-                    .set(newFile.toFirestoreMap())
-                    .await()
-
                 queued++
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                localUriPrefs.edit().remove(fileId).apply()
                 failed++
             }
         }
@@ -221,43 +233,43 @@ class FilesRepositoryImpl(
     override fun cancelUpload(id: String) {
         val uid = auth.currentUser?.uid ?: return
         workManager.cancelUniqueWork("upload-$id")
-        firestore
-            .collection("users")
-            .document(uid)
-            .collection("files")
+        userFilesCollection(uid)
             .document(id)
             .update(
                 mapOf(
-                    "status" to "failed",
+                    "status" to FileStatus.FAILED.toFirestoreValue(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
     }
 
-    override fun retryUpload(id: String) {
-        val uid = auth.currentUser?.uid ?: return
-        val docRef =
-            firestore
-                .collection("users")
-                .document(uid)
-                .collection("files")
-                .document(id)
+    override suspend fun retryUpload(id: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val uid = auth.currentUser?.uid ?: return@withContext Result.failure(IllegalStateException("Belum login"))
+            try {
+                val localUriStr =
+                    localUriPrefs.getString(id, null)
+                        ?: return@withContext Result.failure(IllegalStateException("Berkas lokal tidak lagi tersedia untuk diunggah ulang"))
 
-        docRef.get().addOnSuccessListener { snapshot ->
-            if (!snapshot.exists()) return@addOnSuccessListener
-            val localUriStr = localUriPrefs.getString(id, null)
-            val fileName = snapshot.getString("name") ?: "file"
-            val mimeType = snapshot.getString("mimeType") ?: "application/octet-stream"
-            val totalBytes = snapshot.getLong("sizeBytes") ?: 0L
+                val docRef = userFilesCollection(uid).document(id)
+                val snapshot = docRef.get().await()
+                if (!snapshot.exists()) {
+                    return@withContext Result.failure(IllegalStateException("Metadata berkas tidak ditemukan"))
+                }
 
-            docRef.update(
-                mapOf(
-                    "status" to "uploading",
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            )
+                val fileName = snapshot.getString("name") ?: "file"
+                val mimeType = snapshot.getString("mimeType") ?: "application/octet-stream"
+                val totalBytes = snapshot.getLong("sizeBytes") ?: 0L
+                val isWifiOnly = preferencesRepository.isWifiOnlyUpload.first()
 
-            if (!localUriStr.isNullOrBlank()) {
+                docRef
+                    .update(
+                        mapOf(
+                            "status" to FileStatus.UPLOADING.toFirestoreValue(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+
                 val workRequest =
                     UploadWorker.createWorkRequest(
                         fileId = id,
@@ -266,16 +278,20 @@ class FilesRepositoryImpl(
                         mimeType = mimeType,
                         totalBytes = totalBytes,
                         userId = uid,
-                        isWifiOnly = false,
+                        isWifiOnly = isWifiOnly,
                     )
                 workManager.enqueueUniqueWork(
                     "upload-$id",
                     ExistingWorkPolicy.REPLACE,
                     workRequest,
                 )
+                Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
-    }
 
     override suspend fun rename(
         id: String,
@@ -283,14 +299,13 @@ class FilesRepositoryImpl(
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId = snapshot.getString("driveFileId")
+
+            if (!driveFileId.isNullOrBlank()) {
+                driveRepository.renameFile(driveFileId, newName).getOrThrow()
+            }
 
             docRef
                 .update(
@@ -299,10 +314,6 @@ class FilesRepositoryImpl(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
-
-            if (!driveFileId.isNullOrBlank()) {
-                driveRepository.renameFile(driveFileId, newName)
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -314,27 +325,22 @@ class FilesRepositoryImpl(
     override suspend fun moveToTrash(id: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId = snapshot.getString("driveFileId")
+
+            if (!driveFileId.isNullOrBlank()) {
+                driveRepository.setFileTrashed(driveFileId, true).getOrThrow()
+            }
 
             docRef
                 .update(
                     mapOf(
-                        "status" to "trashed",
+                        "status" to FileStatus.TRASHED.toFirestoreValue(),
                         "trashedAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
-
-            if (!driveFileId.isNullOrBlank()) {
-                driveRepository.setFileTrashed(driveFileId, true)
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -346,27 +352,22 @@ class FilesRepositoryImpl(
     override suspend fun restore(id: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId = snapshot.getString("driveFileId")
+
+            if (!driveFileId.isNullOrBlank()) {
+                driveRepository.setFileTrashed(driveFileId, false).getOrThrow()
+            }
 
             docRef
                 .update(
                     mapOf(
-                        "status" to "ready",
+                        "status" to FileStatus.READY.toFirestoreValue(),
                         "trashedAt" to null,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 ).await()
-
-            if (!driveFileId.isNullOrBlank()) {
-                driveRepository.setFileTrashed(driveFileId, false)
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -378,19 +379,15 @@ class FilesRepositoryImpl(
     override suspend fun deletePermanently(id: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId = snapshot.getString("driveFileId")
 
             if (!driveFileId.isNullOrBlank()) {
-                driveRepository.deleteFilePermanently(driveFileId)
+                driveRepository.deleteFilePermanently(driveFileId).getOrThrow()
             }
             docRef.delete().await()
+            localUriPrefs.edit().remove(id).apply()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -402,28 +399,28 @@ class FilesRepositoryImpl(
     override suspend fun share(id: String): Result<String> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId =
                 snapshot.getString("driveFileId")
                     ?: return Result.failure(IllegalStateException("Berkas belum siap di Google Drive"))
 
-            val shareResult = driveRepository.shareFile(driveFileId)
-            val permissionId = shareResult.getOrThrow()
+            val permissionId = driveRepository.shareFile(driveFileId).getOrThrow()
 
-            docRef
-                .update(
-                    mapOf(
-                        "shared" to true,
-                        "sharePermissionId" to permissionId,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+            try {
+                docRef
+                    .update(
+                        mapOf(
+                            "shared" to true,
+                            "sharePermissionId" to permissionId,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            } catch (firestoreError: Exception) {
+                // Cabut kembali izin Drive agar tidak menyisakan tautan publik tanpa catatan metadata.
+                runCatching { driveRepository.unshareFile(driveFileId, permissionId) }
+                throw firestoreError
+            }
 
             val webViewLink = snapshot.getString("webViewLink").orEmpty()
             Result.success(webViewLink)
@@ -437,18 +434,13 @@ class FilesRepositoryImpl(
     override suspend fun unshare(id: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
         return try {
-            val docRef =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
+            val docRef = userFilesCollection(uid).document(id)
             val snapshot = docRef.get().await()
             val driveFileId = snapshot.getString("driveFileId")
             val permissionId = snapshot.getString("sharePermissionId")
 
             if (!driveFileId.isNullOrBlank() && !permissionId.isNullOrBlank()) {
-                driveRepository.unshareFile(driveFileId, permissionId)
+                driveRepository.unshareFile(driveFileId, permissionId).getOrThrow()
             }
 
             docRef
@@ -471,87 +463,144 @@ class FilesRepositoryImpl(
     override suspend fun openLocalCopy(
         id: String,
         onProgress: (Float) -> Unit,
-    ): Result<Uri> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
-        return try {
-            val snapshot =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
-                    .get()
-                    .await()
-            val driveFileId =
-                snapshot.getString("driveFileId")
-                    ?: return Result.failure(IllegalStateException("Berkas belum tersedia di Drive"))
-            val fileName = snapshot.getString("name") ?: "temp_file"
+    ): Result<Uri> =
+        withContext(Dispatchers.IO) {
+            val uid = auth.currentUser?.uid ?: return@withContext Result.failure(IllegalStateException("Belum login"))
+            try {
+                val snapshot = userFilesCollection(uid).document(id).get().await()
+                val driveFileId =
+                    snapshot.getString("driveFileId")
+                        ?: return@withContext Result.failure(IllegalStateException("Berkas belum tersedia di Drive"))
+                val safeName = sanitizeFileName(snapshot.getString("name") ?: "temp_file")
+                val expectedSize = snapshot.getLong("sizeBytes") ?: -1L
 
-            val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
-            val cacheFile = File(context.cacheDir, fileName)
+                val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
+                val previewDir = File(context.cacheDir, "preview/$id").apply { mkdirs() }
+                val cacheFile = File(previewDir, safeName)
 
-            responseBody.byteStream().use { input ->
-                FileOutputStream(cacheFile).use { output ->
-                    input.copyTo(output)
+                responseBody.use { body ->
+                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedSize
+                    body.byteStream().use { input ->
+                        FileOutputStream(cacheFile).use { output ->
+                            val buffer = ByteArray(COPY_BUFFER_SIZE)
+                            var copied = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                                copied += read
+                                if (totalBytes > 0L) {
+                                    onProgress((copied.toFloat() / totalBytes).coerceIn(0f, 1f))
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
                 }
-            }
+                onProgress(1f)
 
-            val uri =
-                try {
+                val uri =
                     FileProvider.getUriForFile(
                         context,
                         "${context.packageName}.fileprovider",
                         cacheFile,
                     )
-                } catch (_: Exception) {
-                    Uri.fromFile(cacheFile)
-                }
-            Result.success(uri)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    override suspend fun saveToDownloads(id: String): Result<Unit> {
-        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Belum login"))
-        return try {
-            val snapshot =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .document(id)
-                    .get()
-                    .await()
-            val driveFileId =
-                snapshot.getString("driveFileId")
-                    ?: return Result.failure(IllegalStateException("Berkas belum tersedia di Drive"))
-            val fileName = snapshot.getString("name") ?: "downloaded_file"
-
-            val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            if (!downloadsDir.exists()) downloadsDir.mkdirs()
-            val destFile = File(downloadsDir, fileName)
-
-            responseBody.byteStream().use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
-                }
+                Result.success(uri)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
         }
-    }
 
-    override suspend fun reconcile(force: Boolean): Result<ReconcileReport> {
-        // Implementasi rekonsiliasi P1 akan disempurnakan di tahap rekonsiliasi berkas
-        return Result.success(ReconcileReport(0, 0, 0))
-    }
+    override suspend fun saveToDownloads(id: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val uid = auth.currentUser?.uid ?: return@withContext Result.failure(IllegalStateException("Belum login"))
+            try {
+                val snapshot = userFilesCollection(uid).document(id).get().await()
+                val driveFileId =
+                    snapshot.getString("driveFileId")
+                        ?: return@withContext Result.failure(IllegalStateException("Berkas belum tersedia di Drive"))
+                val safeName = sanitizeFileName(snapshot.getString("name") ?: "downloaded_file")
+                val mimeType = snapshot.getString("mimeType") ?: "application/octet-stream"
+
+                val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
+                val contentValues =
+                    ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                val resolver = context.contentResolver
+                val targetUri =
+                    resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                        ?: return@withContext Result.failure(IllegalStateException("Gagal membuat berkas di folder Download"))
+
+                try {
+                    responseBody.use { body ->
+                        body.byteStream().use { input ->
+                            resolver.openOutputStream(targetUri)?.use { output ->
+                                input.copyTo(output, COPY_BUFFER_SIZE)
+                            } ?: throw IllegalStateException("Gagal menulis ke folder Download")
+                        }
+                    }
+                    contentValues.clear()
+                    contentValues.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(targetUri, contentValues, null, null)
+                    Result.success(Unit)
+                } catch (e: Exception) {
+                    resolver.delete(targetUri, null, null)
+                    throw e
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun reconcile(force: Boolean): Result<ReconcileReport> =
+        withContext(Dispatchers.IO) {
+            val uid = auth.currentUser?.uid ?: return@withContext Result.success(ReconcileReport(0, 0, 0))
+            try {
+                val snapshot =
+                    userFilesCollection(uid)
+                        .whereEqualTo("status", FileStatus.UPLOADING.toFirestoreValue())
+                        .get()
+                        .await()
+
+                val stalledIds = mutableListOf<String>()
+                for (doc in snapshot.documents) {
+                    val workInfos = workManager.getWorkInfosForUniqueWork("upload-${doc.id}").get()
+                    val isActive =
+                        workInfos.any {
+                            it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
+                        }
+                    if (!isActive) {
+                        stalledIds.add(doc.id)
+                    }
+                }
+
+                if (stalledIds.isNotEmpty()) {
+                    val col = userFilesCollection(uid)
+                    firestore.commitChunkedBatch(stalledIds) { fileId ->
+                        update(
+                            col.document(fileId),
+                            mapOf(
+                                "status" to FileStatus.FAILED.toFirestoreValue(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                }
+                Result.success(ReconcileReport(added = 0, removed = 0, updated = stalledIds.size))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
 
     override fun observeUploadProgress(): Flow<Map<String, Float>> =
         workManager
@@ -560,55 +609,19 @@ class FilesRepositoryImpl(
                 val progressMap = mutableMapOf<String, Float>()
                 for (info in workInfos) {
                     val fileIdTag = info.tags.firstOrNull { it.startsWith("upload-") }?.removePrefix("upload-")
-                    if (fileIdTag != null) {
-                        if (info.state == WorkInfo.State.RUNNING || info.state == WorkInfo.State.ENQUEUED) {
-                            val progress = info.progress.getFloat("progress", 0f)
-                            progressMap[fileIdTag] = progress
-                        }
+                    if (fileIdTag != null && (info.state == WorkInfo.State.RUNNING || info.state == WorkInfo.State.ENQUEUED)) {
+                        progressMap[fileIdTag] = info.progress.getFloat("progress", 0f)
                     }
                 }
                 progressMap
             }
 
-    private fun reconcileStalledUpload(
-        fileId: String,
-        uid: String,
-    ) {
-        val future = workManager.getWorkInfosForUniqueWork("upload-$fileId")
-        future.addListener({
-            try {
-                val workInfos = future.get()
-                val isWorking =
-                    workInfos.any {
-                        it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED
-                    }
-                if (!isWorking && workInfos.isNotEmpty()) {
-                    firestore
-                        .collection("users")
-                        .document(uid)
-                        .collection("files")
-                        .document(fileId)
-                        .update(
-                            mapOf(
-                                "status" to "failed",
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
-                }
-            } catch (_: Exception) {
-            }
-        }, ContextCompat.getMainExecutor(context))
-    }
-
     override suspend fun storageSummary(): StorageSummary {
         val uid = auth.currentUser?.uid ?: return StorageSummary(0, 0L)
         return try {
             val snapshot =
-                firestore
-                    .collection("users")
-                    .document(uid)
-                    .collection("files")
-                    .whereIn("status", listOf("ready", "uploading"))
+                userFilesCollection(uid)
+                    .whereIn("status", listOf(FileStatus.READY.toFirestoreValue(), FileStatus.UPLOADING.toFirestoreValue()))
                     .get()
                     .await()
 
@@ -616,10 +629,11 @@ class FilesRepositoryImpl(
             var totalBytes = 0L
             for (doc in snapshot.documents) {
                 count++
-                val size = doc.getLong("sizeBytes") ?: 0L
-                totalBytes += size
+                totalBytes += doc.getLong("sizeBytes") ?: 0L
             }
             StorageSummary(count, totalBytes)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             StorageSummary(0, 0L)
         }
@@ -628,23 +642,46 @@ class FilesRepositoryImpl(
     override suspend fun purgeTrashOlderThan(cutoff: Instant) =
         withContext(Dispatchers.IO) {
             val uid = auth.currentUser?.uid ?: return@withContext
-            val cutoffTs = Timestamp(cutoff.epochSecond, cutoff.nano)
+            val cutoffTs = cutoff.toTimestamp()
             try {
                 val snapshot =
-                    firestore
-                        .collection("users")
-                        .document(uid)
-                        .collection("files")
-                        .whereEqualTo("status", "trashed")
+                    userFilesCollection(uid)
+                        .whereEqualTo("status", FileStatus.TRASHED.toFirestoreValue())
                         .get()
                         .await()
 
-                for (doc in snapshot.documents) {
-                    val trashedTs = doc.getTimestamp("trashedAt")
-                    if (trashedTs != null && trashedTs <= cutoffTs) {
-                        deletePermanently(doc.id)
+                val expiredDocs =
+                    snapshot.documents.filter { doc ->
+                        val trashedTs = doc.getTimestamp("trashedAt")
+                        trashedTs != null && trashedTs <= cutoffTs
                     }
+                if (expiredDocs.isEmpty()) return@withContext
+
+                val semaphore = Semaphore(MAX_CONCURRENT_DRIVE_DELETES)
+                val deletedRefs =
+                    coroutineScope {
+                        expiredDocs
+                            .map { doc ->
+                                async {
+                                    semaphore.withPermit {
+                                        val driveFileId = doc.getString("driveFileId")
+                                        val driveDeleted =
+                                            if (driveFileId.isNullOrBlank()) {
+                                                true
+                                            } else {
+                                                driveRepository.deleteFilePermanently(driveFileId).isSuccess
+                                            }
+                                        if (driveDeleted) doc.reference else null
+                                    }
+                                }
+                            }.awaitAll()
+                            .filterNotNull()
+                    }
+
+                firestore.commitChunkedBatch(deletedRefs) { ref ->
+                    delete(ref)
                 }
+                deletedRefs.forEach { ref -> localUriPrefs.edit().remove(ref.id).apply() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -683,10 +720,20 @@ class FilesRepositoryImpl(
     )
 
     companion object {
+        private const val LOCAL_URI_PREFS_NAME = "spacebridge_local_file_uris"
+        private const val COPY_BUFFER_SIZE = 64 * 1024
+        private const val MAX_CONCURRENT_DRIVE_DELETES = 4
+
         fun calculateRemainingQuota(quota: StorageQuota?): Long? {
             val limit = quota?.limit ?: return null
             val usage = quota.usage ?: return null
             return (limit - usage).coerceAtLeast(0L)
+        }
+
+        fun sanitizeFileName(rawName: String): String {
+            val baseName = File(rawName).name.trim()
+            val sanitized = baseName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            return sanitized.ifBlank { "file" }
         }
     }
 }

@@ -44,4 +44,6 @@ interface DriveRepository {
     ): Result<Unit>
 
     suspend fun getStorageQuota(): Result<StorageQuota?>
+
+    fun clearCachedFolder() {}
 }

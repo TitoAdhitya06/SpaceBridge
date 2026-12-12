@@ -2,6 +2,7 @@ package com.example.spacebridgeapp.feature.settings
 
 import android.app.Activity
 import android.content.Context
+import androidx.lifecycle.viewmodel.CreationExtras
 import com.example.spacebridgeapp.core.data.auth.AuthRepository
 import com.example.spacebridgeapp.core.data.cache.FileCacheManager
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
@@ -244,7 +245,7 @@ class SettingsViewModelTest {
                 fileCacheManager = fakeFileCacheManager,
                 networkObserver = fakeNetworkObserver,
             )
-        val created = factory.create(SettingsViewModel::class.java)
+        val created = factory.create(SettingsViewModel::class.java, CreationExtras.Empty)
         assertEquals(SettingsViewModel::class.java, created.javaClass)
     }
 

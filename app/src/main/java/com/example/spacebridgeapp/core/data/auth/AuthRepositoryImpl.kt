@@ -10,9 +10,13 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.work.WorkManager
 import androidx.work.await
 import com.example.spacebridgeapp.R
+import com.example.spacebridgeapp.core.data.cache.FileCacheManager
+import com.example.spacebridgeapp.core.data.commitChunkedBatch
+import com.example.spacebridgeapp.core.data.drive.DriveAuthManager
 import com.example.spacebridgeapp.core.data.drive.DriveRepository
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
 import com.example.spacebridgeapp.core.model.AppUser
+import com.example.spacebridgeapp.core.work.UploadSessionStore
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
@@ -21,46 +25,36 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.CopyOnWriteArrayList
 
 class AuthRepositoryImpl(
-    private val auth: FirebaseAuth,
+    private val auth: FirebaseAuth = Firebase.auth,
     private val context: Context,
     private val preferencesRepository: PreferencesRepository? = null,
     private val firestoreProvider: () -> FirebaseFirestore = { Firebase.firestore },
     private val driveRepositoryProvider: (() -> DriveRepository)? = null,
+    private val driveAuthManagerProvider: (() -> DriveAuthManager)? = null,
+    private val fileCacheManager: FileCacheManager? = null,
+    private val uploadSessionStore: UploadSessionStore? = null,
+    private val onClearLocalFileData: (() -> Unit)? = null,
 ) : AuthRepository {
-    constructor(
-        auth: FirebaseAuth,
-        firestore: FirebaseFirestore,
-        context: Context,
-        preferencesRepository: PreferencesRepository? = null,
-        driveRepositoryProvider: (() -> DriveRepository)? = null,
-    ) : this(
-        auth = auth,
-        context = context,
-        preferencesRepository = preferencesRepository,
-        firestoreProvider = { firestore },
-        driveRepositoryProvider = driveRepositoryProvider,
-    )
-
     private val _currentUser = MutableStateFlow<AppUser?>(auth.currentUser?.toAppUser())
     override val currentUser: StateFlow<AppUser?> = _currentUser.asStateFlow()
-
-    private val activeListeners = CopyOnWriteArrayList<ListenerRegistration>()
 
     private val authStateListener =
         FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -69,28 +63,6 @@ class AuthRepositoryImpl(
 
     init {
         auth.addAuthStateListener(authStateListener)
-    }
-
-    fun registerListener(registration: ListenerRegistration) {
-        activeListeners.add(registration)
-    }
-
-    fun unregisterListener(registration: ListenerRegistration) {
-        activeListeners.remove(registration)
-        try {
-            registration.remove()
-        } catch (_: Exception) {
-        }
-    }
-
-    fun stopAllActiveListeners() {
-        for (registration in activeListeners) {
-            try {
-                registration.remove()
-            } catch (_: Exception) {
-            }
-        }
-        activeListeners.clear()
     }
 
     override suspend fun signIn(activity: Activity): Result<Unit> =
@@ -103,8 +75,8 @@ class AuthRepositoryImpl(
             signInInternal(context)
         }
 
-    private suspend fun signInInternal(callContext: Context): Result<Unit> {
-        return try {
+    private suspend fun signInInternal(callContext: Context): Result<Unit> =
+        try {
             val webClientId = callContext.getString(R.string.default_web_client_id)
             val option = GetSignInWithGoogleOption.Builder(webClientId).build()
             val request =
@@ -140,24 +112,22 @@ class AuthRepositoryImpl(
         } catch (e: Exception) {
             Result.failure(e)
         }
-    }
 
-    /**
-     * Upsert dokumen profil pengguna ke users/{uid} sesuai skema PRD Bagian 7.2.
-     * Mengisi 8 field persis sesuai Firestore security rules Bagian 8.3.
-     */
     suspend fun upsertUserProfile(user: FirebaseUser) {
         val uid = user.uid
         val currentFirestore = firestoreProvider()
         val userDoc = currentFirestore.collection("users").document(uid)
 
-        // Cek dokumen yang sudah ada (coba server dulu, fallback ke cache)
         val snapshot =
             try {
                 userDoc.get(Source.DEFAULT).await()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 try {
                     userDoc.get(Source.CACHE).await()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 }
@@ -196,67 +166,45 @@ class AuthRepositoryImpl(
                 )
             }
 
-        // Tulis dokumen ke users/{uid}. Timeout 3 detik agar tidak menggantung UI saat offline
+        // Tulis profil sekali dan tunggu maksimal 3 detik agar login tetap responsif saat offline.
+        val writeTask = userDoc.set(profileData)
         withTimeoutOrNull(3000L) {
-            userDoc.set(profileData).await()
-        } ?: run {
-            userDoc.set(profileData)
+            writeTask.await()
         }
     }
 
     override suspend fun signOut(): Unit =
         withContext(Dispatchers.IO) {
-            // 1. Hentikan seluruh snapshot listener aktif
-            stopAllActiveListeners()
+            // Akhiri sesi Auth lebih dulu agar seluruh snapshot listener reaktif tertutup sebelum persistence dibersihkan.
+            _currentUser.value = null
+            auth.signOut()
 
-            // 2. Tutup dan bersihkan persistence Firestore
-            try {
+            runSafeCleanup { WorkManager.getInstance(context).cancelAllWork().await() }
+            runSafeCleanup { uploadSessionStore?.clearAll() }
+            runSafeCleanup { onClearLocalFileData?.invoke() }
+            runSafeCleanup { driveRepositoryProvider?.invoke()?.clearCachedFolder() }
+            runSafeCleanup { driveAuthManagerProvider?.invoke()?.revoke() }
+
+            runSafeCleanup {
                 val currentFirestore = firestoreProvider()
                 currentFirestore.terminate().await()
                 currentFirestore.clearPersistence().await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
             }
 
-            // 3. Bersihkan berkas sementara di context.cacheDir dan externalCacheDir
-            try {
-                context.cacheDir.listFiles()?.forEach { file ->
-                    file.deleteRecursively()
+            runSafeCleanup {
+                val manager = fileCacheManager
+                if (manager != null) {
+                    manager.clearCache()
+                } else {
+                    context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                    context.externalCacheDir?.listFiles()?.forEach { it.deleteRecursively() }
                 }
-                context.externalCacheDir?.listFiles()?.forEach { file ->
-                    file.deleteRecursively()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
             }
 
-            // 4. Batalkan seluruh pekerjaan upload yang berjalan di WorkManager
-            try {
-                WorkManager.getInstance(context).cancelAllWork().await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-
-            // 5. Bersihkan data preferensi pengguna
-            try {
-                preferencesRepository?.clearUserPreferences()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-
-            // 6. Bersihkan kredensial akun dan panggil Firebase sign out
-            try {
+            runSafeCleanup { preferencesRepository?.clearUserPreferences() }
+            runSafeCleanup {
                 CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
             }
-            auth.signOut()
-            _currentUser.value = null
         }
 
     override suspend fun deleteAccount(
@@ -272,71 +220,29 @@ class AuthRepositoryImpl(
                 val uid = currentUser.uid
                 val currentFirestore = firestoreProvider()
 
-                // 1. Buang folder SpaceBridge di Google Drive ke Sampah jika diminta
                 if (trashDriveFolder) {
-                    try {
-                        val driveRepo = driveRepositoryProvider?.invoke()
-                        val folderId = driveRepo?.findRootFolder()?.getOrNull()
-                        if (folderId != null) {
-                            driveRepo.setFileTrashed(folderId, true)
-                        }
-                    } catch (_: Exception) {
+                    val driveRepo = driveRepositoryProvider?.invoke()
+                    val folderId = driveRepo?.findRootFolder()?.getOrNull()
+                    if (folderId != null) {
+                        driveRepo.setFileTrashed(folderId, true).getOrThrow()
                     }
                 }
 
-                // 2. Hapus seluruh dokumen catatan di users/{uid}/notes
-                try {
-                    val notesSnapshot =
-                        currentFirestore
-                            .collection("users")
-                            .document(uid)
-                            .collection("notes")
-                            .get()
-                            .await()
-                    for (doc in notesSnapshot.documents) {
-                        doc.reference.delete().await()
-                    }
-                } catch (_: Exception) {
+                val userDoc = currentFirestore.collection("users").document(uid)
+                coroutineScope {
+                    listOf("notes", "files", "labels")
+                        .map { collectionName ->
+                            async {
+                                val snapshot = userDoc.collection(collectionName).get().await()
+                                currentFirestore.commitChunkedBatch(snapshot.documents) { doc ->
+                                    delete(doc.reference)
+                                }
+                            }
+                        }.awaitAll()
                 }
 
-                // 3. Hapus seluruh dokumen berkas di users/{uid}/files
-                try {
-                    val filesSnapshot =
-                        currentFirestore
-                            .collection("users")
-                            .document(uid)
-                            .collection("files")
-                            .get()
-                            .await()
-                    for (doc in filesSnapshot.documents) {
-                        doc.reference.delete().await()
-                    }
-                } catch (_: Exception) {
-                }
+                userDoc.delete().await()
 
-                // 4. Hapus seluruh dokumen label di users/{uid}/labels
-                try {
-                    val labelsSnapshot =
-                        currentFirestore
-                            .collection("users")
-                            .document(uid)
-                            .collection("labels")
-                            .get()
-                            .await()
-                    for (doc in labelsSnapshot.documents) {
-                        doc.reference.delete().await()
-                    }
-                } catch (_: Exception) {
-                }
-
-                // 5. Hapus dokumen profil users/{uid}
-                currentFirestore
-                    .collection("users")
-                    .document(uid)
-                    .delete()
-                    .await()
-
-                // 6. Hapus akun pengguna di Firebase Authentication
                 try {
                     currentUser.delete().await()
                 } catch (e: FirebaseAuthRecentLoginRequiredException) {
@@ -348,19 +254,29 @@ class AuthRepositoryImpl(
                     }
                 }
 
-                // 7. Bersihkan seluruh sesi, cache, WorkManager, dan preferensi lokal
                 signOut()
                 Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
         }
 
-    private fun FirebaseUser.toAppUser(): AppUser =
-        AppUser(
-            uid = uid,
-            displayName = displayName ?: "",
-            email = email ?: "",
-            photoUrl = photoUrl?.toString(),
-        )
+    private suspend inline fun runSafeCleanup(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
 }
+
+private fun FirebaseUser.toAppUser(): AppUser =
+    AppUser(
+        uid = uid,
+        displayName = displayName ?: "",
+        email = email ?: "",
+        photoUrl = photoUrl?.toString(),
+    )

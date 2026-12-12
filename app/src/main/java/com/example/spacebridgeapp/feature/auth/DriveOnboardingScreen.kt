@@ -1,8 +1,5 @@
 package com.example.spacebridgeapp.feature.auth
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -54,21 +51,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.R
+import com.example.spacebridgeapp.core.util.findActivity
 import com.example.spacebridgeapp.ui.components.OrganicErrorBanner
 import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.components.rememberSpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeAppTheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 import com.example.spacebridgeapp.ui.theme.tactilePress
-
-private fun Context.findActivity(): Activity? {
-    var current = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return null
-}
 
 @Composable
 fun DriveOnboardingScreen(

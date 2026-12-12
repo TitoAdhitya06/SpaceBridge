@@ -1,10 +1,12 @@
 package com.example.spacebridgeapp.core.data.notes
 
+import com.example.spacebridgeapp.core.data.commitChunkedBatch
+import com.example.spacebridgeapp.core.data.commitChunkedBatchAsync
+import com.example.spacebridgeapp.core.data.currentUidFlow
+import com.example.spacebridgeapp.core.data.toTimestamp
 import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteStatus
-import com.example.spacebridgeapp.core.model.NoteType
 import com.google.firebase.Firebase
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
@@ -12,12 +14,12 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
@@ -28,6 +30,7 @@ import java.time.Instant
 class NotesRepositoryImpl(
     private val auth: FirebaseAuth = Firebase.auth,
     private val firestoreProvider: () -> FirebaseFirestore = { Firebase.firestore },
+    private val uidFlow: Flow<String?> = auth.currentUidFlow(),
 ) : NotesRepository {
     constructor(
         auth: FirebaseAuth,
@@ -40,38 +43,21 @@ class NotesRepositoryImpl(
     private val currentUid: String?
         get() = auth.currentUser?.uid
 
-    private fun currentUidFlow(): Flow<String?> =
-        callbackFlow {
-            val listener =
-                FirebaseAuth.AuthStateListener { fbAuth ->
-                    trySend(fbAuth.currentUser?.uid)
-                }
-            auth.addAuthStateListener(listener)
-            trySend(auth.currentUser?.uid)
-            awaitClose {
-                auth.removeAuthStateListener(listener)
-            }
-        }.distinctUntilChanged()
+    private fun notesCollection(uid: String) =
+        firestoreProvider()
+            .collection("users")
+            .document(uid)
+            .collection("notes")
 
     override fun observeNotes(status: NoteStatus): Flow<List<Note>> =
-        currentUidFlow().flatMapLatest { uid ->
-            if (uid == null) {
+        uidFlow.flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
                 flowOf(emptyList())
             } else {
                 callbackFlow {
-                    val statusStr =
-                        when (status) {
-                            NoteStatus.ACTIVE -> "active"
-                            NoteStatus.ARCHIVED -> "archived"
-                            NoteStatus.TRASHED -> "trashed"
-                        }
-
                     val query =
-                        firestoreProvider()
-                            .collection("users")
-                            .document(uid)
-                            .collection("notes")
-                            .whereEqualTo("status", statusStr)
+                        notesCollection(uid)
+                            .whereEqualTo("status", status.toFirestoreValue())
                             .orderBy("updatedAt", Query.Direction.DESCENDING)
 
                     val registration =
@@ -82,8 +68,7 @@ class NotesRepositoryImpl(
                                 return@addSnapshotListener
                             }
                             if (snapshot != null) {
-                                val notes = snapshot.documents.mapNotNull { it.toNote() }
-                                trySend(notes)
+                                trySend(snapshot.documents.mapNotNull { it.toNote() })
                             }
                         }
 
@@ -95,31 +80,22 @@ class NotesRepositoryImpl(
         }
 
     override fun observeNote(id: String): Flow<Note?> =
-        currentUidFlow().flatMapLatest { uid ->
-            if (uid == null) {
+        uidFlow.flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
                 flowOf(null)
             } else {
                 callbackFlow {
-                    val docRef =
-                        firestoreProvider()
-                            .collection("users")
-                            .document(uid)
-                            .collection("notes")
-                            .document(id)
-
                     val registration =
-                        docRef.addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-                            if (error != null) {
-                                android.util.Log.e("NotesRepository", "Firestore doc snapshot error: ${error.message}", error)
-                                trySend(null)
-                                return@addSnapshotListener
+                        notesCollection(uid)
+                            .document(id)
+                            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+                                if (error != null) {
+                                    android.util.Log.e("NotesRepository", "Firestore doc snapshot error: ${error.message}", error)
+                                    trySend(null)
+                                    return@addSnapshotListener
+                                }
+                                trySend(if (snapshot != null && snapshot.exists()) snapshot.toNote() else null)
                             }
-                            if (snapshot != null && snapshot.exists()) {
-                                trySend(snapshot.toNote())
-                            } else {
-                                trySend(null)
-                            }
-                        }
 
                     awaitClose {
                         registration.remove()
@@ -130,25 +106,12 @@ class NotesRepositoryImpl(
 
     override fun newId(): String {
         val uid = currentUid ?: "default"
-        return firestoreProvider()
-            .collection("users")
-            .document(uid)
-            .collection("notes")
-            .document()
-            .id
+        return notesCollection(uid).document().id
     }
 
     override fun create(note: Note) {
         val uid = currentUid ?: return
-        val docRef =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-                .document(note.id)
-
-        val noteMap = note.toFirestoreMap()
-        docRef.set(noteMap)
+        notesCollection(uid).document(note.id).set(note.toFirestoreMap())
     }
 
     override fun update(
@@ -156,22 +119,9 @@ class NotesRepositoryImpl(
         changes: NoteChanges,
     ) {
         val uid = currentUid ?: return
-        val docRef =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-                .document(id)
-
         val updates = mutableMapOf<String, Any?>()
 
-        changes.type?.let { type ->
-            updates["type"] =
-                when (type) {
-                    NoteType.TEXT -> "text"
-                    NoteType.CHECKLIST -> "checklist"
-                }
-        }
+        changes.type?.let { updates["type"] = it.toFirestoreValue() }
         changes.title?.let { updates["title"] = it.take(200) }
         changes.body?.let { updates["body"] = it.take(20000) }
         changes.items?.let { items ->
@@ -188,23 +138,15 @@ class NotesRepositoryImpl(
         changes.labelIds?.let { updates["labelIds"] = it.take(10) }
         changes.attachmentIds?.let { updates["attachmentIds"] = it.take(20) }
         changes.status?.let { status ->
-            updates["status"] =
-                when (status) {
-                    NoteStatus.ACTIVE -> "active"
-                    NoteStatus.ARCHIVED -> "archived"
-                    NoteStatus.TRASHED -> "trashed"
-                }
+            updates["status"] = status.toFirestoreValue()
             if (status != NoteStatus.TRASHED && changes.trashedAt == null) {
                 updates["trashedAt"] = null
             }
         }
-        if (changes.trashedAt != null) {
-            updates["trashedAt"] = Timestamp(changes.trashedAt.epochSecond, changes.trashedAt.nano)
-        }
-
+        changes.trashedAt?.let { updates["trashedAt"] = it.toTimestamp() }
         updates["updatedAt"] = FieldValue.serverTimestamp()
 
-        docRef.update(updates)
+        notesCollection(uid).document(id).update(updates)
     }
 
     override fun setPinned(
@@ -212,24 +154,16 @@ class NotesRepositoryImpl(
         pinned: Boolean,
     ) {
         val uid = currentUid ?: return
-        if (ids.isEmpty()) return
-        val notesCol =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-        val batch = firestoreProvider().batch()
-        ids.forEach { id ->
-            val docRef = notesCol.document(id)
-            batch.update(
-                docRef,
+        val col = notesCollection(uid)
+        firestoreProvider().commitChunkedBatchAsync(ids) { id ->
+            update(
+                col.document(id),
                 mapOf(
                     "pinned" to pinned,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
         }
-        batch.commit()
     }
 
     override fun setStatus(
@@ -237,25 +171,13 @@ class NotesRepositoryImpl(
         status: NoteStatus,
     ) {
         val uid = currentUid ?: return
-        if (ids.isEmpty()) return
-        val notesCol =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-        val batch = firestoreProvider().batch()
-        val statusStr =
-            when (status) {
-                NoteStatus.ACTIVE -> "active"
-                NoteStatus.ARCHIVED -> "archived"
-                NoteStatus.TRASHED -> "trashed"
-            }
+        val col = notesCollection(uid)
+        val statusStr = status.toFirestoreValue()
         val trashedAtVal = if (status == NoteStatus.TRASHED) FieldValue.serverTimestamp() else null
 
-        ids.forEach { id ->
-            val docRef = notesCol.document(id)
-            batch.update(
-                docRef,
+        firestoreProvider().commitChunkedBatchAsync(ids) { id ->
+            update(
+                col.document(id),
                 mapOf(
                     "status" to statusStr,
                     "trashedAt" to trashedAtVal,
@@ -263,22 +185,14 @@ class NotesRepositoryImpl(
                 ),
             )
         }
-        batch.commit()
     }
 
     override fun deletePermanently(ids: List<String>) {
         val uid = currentUid ?: return
-        if (ids.isEmpty()) return
-        val notesCol =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-        val batch = firestoreProvider().batch()
-        ids.forEach { id ->
-            batch.delete(notesCol.document(id))
+        val col = notesCollection(uid)
+        firestoreProvider().commitChunkedBatchAsync(ids) { id ->
+            delete(col.document(id))
         }
-        batch.commit()
     }
 
     override fun addLabel(
@@ -286,50 +200,35 @@ class NotesRepositoryImpl(
         labelId: String,
     ) {
         val uid = currentUid ?: return
-        if (ids.isEmpty()) return
-        val notesCol =
-            firestoreProvider()
-                .collection("users")
-                .document(uid)
-                .collection("notes")
-        val batch = firestoreProvider().batch()
-        ids.forEach { id ->
-            val docRef = notesCol.document(id)
-            batch.update(
-                docRef,
+        val col = notesCollection(uid)
+        firestoreProvider().commitChunkedBatchAsync(ids) { id ->
+            update(
+                col.document(id),
                 mapOf(
                     "labelIds" to FieldValue.arrayUnion(labelId),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
         }
-        batch.commit()
     }
 
     override suspend fun purgeTrashOlderThan(cutoff: Instant) =
         withContext(Dispatchers.IO) {
             val uid = currentUid ?: return@withContext
-            val cutoffTs = Timestamp(cutoff.epochSecond, cutoff.nano)
-            val notesCol =
-                firestoreProvider()
-                    .collection("users")
-                    .document(uid)
-                    .collection("notes")
+            val cutoffTs = cutoff.toTimestamp()
             try {
                 val snapshot =
-                    notesCol
-                        .whereEqualTo("status", "trashed")
+                    notesCollection(uid)
+                        .whereEqualTo("status", NoteStatus.TRASHED.toFirestoreValue())
                         .whereLessThanOrEqualTo("trashedAt", cutoffTs)
                         .get()
                         .await()
 
-                if (!snapshot.isEmpty) {
-                    val batch = firestoreProvider().batch()
-                    for (doc in snapshot.documents) {
-                        batch.delete(doc.reference)
-                    }
-                    batch.commit().await()
+                firestoreProvider().commitChunkedBatch(snapshot.documents) { doc ->
+                    delete(doc.reference)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -337,31 +236,24 @@ class NotesRepositoryImpl(
     override suspend fun removeAttachmentEverywhere(fileId: String) =
         withContext(Dispatchers.IO) {
             val uid = currentUid ?: return@withContext
-            val notesCol =
-                firestoreProvider()
-                    .collection("users")
-                    .document(uid)
-                    .collection("notes")
             try {
                 val snapshot =
-                    notesCol
+                    notesCollection(uid)
                         .whereArrayContains("attachmentIds", fileId)
                         .get()
                         .await()
 
-                if (!snapshot.isEmpty) {
-                    val batch = firestoreProvider().batch()
-                    for (doc in snapshot.documents) {
-                        batch.update(
-                            doc.reference,
-                            mapOf(
-                                "attachmentIds" to FieldValue.arrayRemove(fileId),
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
-                    }
-                    batch.commit().await()
+                firestoreProvider().commitChunkedBatch(snapshot.documents) { doc ->
+                    update(
+                        doc.reference,
+                        mapOf(
+                            "attachmentIds" to FieldValue.arrayRemove(fileId),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }
@@ -369,31 +261,24 @@ class NotesRepositoryImpl(
     override suspend fun removeLabelEverywhere(labelId: String) =
         withContext(Dispatchers.IO) {
             val uid = currentUid ?: return@withContext
-            val notesCol =
-                firestoreProvider()
-                    .collection("users")
-                    .document(uid)
-                    .collection("notes")
             try {
                 val snapshot =
-                    notesCol
+                    notesCollection(uid)
                         .whereArrayContains("labelIds", labelId)
                         .get()
                         .await()
 
-                if (!snapshot.isEmpty) {
-                    val batch = firestoreProvider().batch()
-                    for (doc in snapshot.documents) {
-                        batch.update(
-                            doc.reference,
-                            mapOf(
-                                "labelIds" to FieldValue.arrayRemove(labelId),
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
-                    }
-                    batch.commit().await()
+                firestoreProvider().commitChunkedBatch(snapshot.documents) { doc ->
+                    update(
+                        doc.reference,
+                        mapOf(
+                            "labelIds" to FieldValue.arrayRemove(labelId),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
             }
         }

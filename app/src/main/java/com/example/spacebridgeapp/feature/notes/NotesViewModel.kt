@@ -3,23 +3,31 @@ package com.example.spacebridgeapp.feature.notes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.auth.AuthRepository
 import com.example.spacebridgeapp.core.data.migration.LegacyMigrator
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.data.notes.NotesRepository
+import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
 import com.example.spacebridgeapp.core.model.AppUser
 import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteStatus
 import com.example.spacebridgeapp.core.model.NoteType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 
 sealed interface NoteFilter {
     val displayName: String
@@ -56,7 +64,6 @@ data class NotesUiState(
     val totalActiveNotes: Int = 0,
     val completedChecklistItems: Int = 0,
     val totalChecklistItems: Int = 0,
-    val errorMessage: String? = null,
 )
 
 sealed interface NotesEvent {
@@ -68,10 +75,6 @@ sealed interface NotesEvent {
         val message: String,
         val noteId: String,
     ) : NotesEvent
-
-    data class NavigateToEditor(
-        val noteId: String?,
-    ) : NotesEvent
 }
 
 class NotesViewModel(
@@ -79,51 +82,33 @@ class NotesViewModel(
     private val networkObserver: NetworkObserver,
     private val authRepository: AuthRepository,
     private val legacyMigrator: LegacyMigrator,
+    private val preferencesRepository: PreferencesRepository? = null,
 ) : ViewModel() {
     private val searchQueryFlow = MutableStateFlow("")
     private val selectedFilterFlow = MutableStateFlow<NoteFilter>(NoteFilter.All)
-    private val isGridLayoutFlow = MutableStateFlow(true)
-    private val isOnlineFlow = MutableStateFlow(true)
-    private val userFlow = MutableStateFlow<AppUser?>(authRepository.currentUser.value)
+    private val fallbackGridLayoutFlow = MutableStateFlow(true)
+    private val gridLayoutFlow: Flow<Boolean> = preferencesRepository?.isGridLayout ?: fallbackGridLayoutFlow
 
     private val _events = Channel<NotesEvent>(Channel.BUFFERED)
     val events: Flow<NotesEvent> = _events.receiveAsFlow()
 
     init {
-        // Jalankan migrasi di latar belakang jika ada catatan v2 lama
         viewModelScope.launch {
-            val currentUser = authRepository.currentUser.value
-            if (currentUser != null) {
-                legacyMigrator.migrateIfNeeded(currentUser.uid)
-            }
+            authRepository.currentUser
+                .mapNotNull { it?.uid }
+                .distinctUntilChanged()
+                .collect { uid ->
+                    legacyMigrator.migrateIfNeeded(uid)
+                }
         }
 
-        // Pembersihan otomatis catatan sampah > 30 hari di latar belakang saat aplikasi dibuka
         viewModelScope.launch {
             try {
-                val cutoff =
-                    java.time.Instant
-                        .now()
-                        .minus(30, java.time.temporal.ChronoUnit.DAYS)
+                val cutoff = Instant.now().minus(30, ChronoUnit.DAYS)
                 notesRepository.purgeTrashOlderThan(cutoff)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-            }
-        }
-
-        // Pantau status koneksi internet
-        viewModelScope.launch {
-            networkObserver.isConnected.collect { connected ->
-                isOnlineFlow.value = connected
-            }
-        }
-
-        // Pantau profil pengguna login
-        viewModelScope.launch {
-            authRepository.currentUser.collect { user ->
-                userFlow.value = user
-                if (user != null) {
-                    legacyMigrator.migrateIfNeeded(user.uid)
-                }
             }
         }
     }
@@ -135,7 +120,7 @@ class NotesViewModel(
     )
 
     private val viewMetadataFlow =
-        combine(isGridLayoutFlow, isOnlineFlow, userFlow) { isGrid, online, user ->
+        combine(gridLayoutFlow, networkObserver.isConnected, authRepository.currentUser) { isGrid, online, user ->
             ViewMetadata(isGrid = isGrid, isOnline = online, user = user)
         }
 
@@ -158,13 +143,14 @@ class NotesViewModel(
                     .map { NoteFilter.Label(it) }
 
             val allFilters = listOf(NoteFilter.All, NoteFilter.Text, NoteFilter.Checklist) + dynamicLabels
+            val effectiveFilter = if (filter in allFilters) filter else NoteFilter.All
 
             val filteredByCategory =
-                when (filter) {
+                when (effectiveFilter) {
                     NoteFilter.All -> rawNotes
                     NoteFilter.Text -> rawNotes.filter { it.type == NoteType.TEXT }
                     NoteFilter.Checklist -> rawNotes.filter { it.type == NoteType.CHECKLIST }
-                    is NoteFilter.Label -> rawNotes.filter { it.labelIds.contains(filter.name) }
+                    is NoteFilter.Label -> rawNotes.filter { it.labelIds.contains(effectiveFilter.name) }
                 }
 
             val trimmedQuery = query.trim()
@@ -187,7 +173,7 @@ class NotesViewModel(
                 pinnedNotes = pinned,
                 otherNotes = other,
                 searchQuery = query,
-                selectedFilter = filter,
+                selectedFilter = effectiveFilter,
                 availableFilters = allFilters,
                 isGridLayout = metadata.isGrid,
                 isLoading = false,
@@ -212,7 +198,14 @@ class NotesViewModel(
     }
 
     fun onToggleLayout() {
-        isGridLayoutFlow.value = !isGridLayoutFlow.value
+        val nextValue = !uiState.value.isGridLayout
+        if (preferencesRepository != null) {
+            viewModelScope.launch {
+                preferencesRepository.setGridLayout(nextValue)
+            }
+        } else {
+            fallbackGridLayoutFlow.value = nextValue
+        }
     }
 
     fun onTogglePin(
@@ -248,16 +241,18 @@ class NotesViewModel(
             networkObserver: NetworkObserver,
             authRepository: AuthRepository,
             legacyMigrator: LegacyMigrator,
+            preferencesRepository: PreferencesRepository? = null,
         ): ViewModelProvider.Factory =
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            viewModelFactory {
+                initializer {
                     NotesViewModel(
                         notesRepository = notesRepository,
                         networkObserver = networkObserver,
                         authRepository = authRepository,
                         legacyMigrator = legacyMigrator,
-                    ) as T
+                        preferencesRepository = preferencesRepository,
+                    )
+                }
             }
     }
 }

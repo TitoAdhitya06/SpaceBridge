@@ -7,9 +7,12 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.auth.AuthRepository
 import com.example.spacebridgeapp.core.data.drive.DriveAuthManager
-import com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+import com.example.spacebridgeapp.core.data.drive.DriveConsentCoordinator
+import com.example.spacebridgeapp.core.data.drive.DriveConsentOutcome
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
 import com.example.spacebridgeapp.core.model.AppUser
 import kotlinx.coroutines.CancellationException
@@ -70,39 +73,38 @@ class AuthViewModel(
     }
 
     fun signIn(context: Context) {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val result =
-                if (context is Activity) {
-                    authRepository.signIn(context)
-                } else {
-                    authRepository.signIn(context)
-                }
-
-            result.fold(
-                onSuccess = {
-                    val hasSeen = preferencesRepository.hasSeenDriveOnboarding.first()
-                    if (hasSeen) {
-                        _events.send(AuthEvent.NavigateToHome)
-                    } else {
-                        _events.send(AuthEvent.NavigateToDriveOnboarding)
-                    }
-                },
-                onFailure = { error ->
-                    if (error is CancellationException) {
-                        _uiState.update { it.copy(errorMessage = null) }
-                    } else {
-                        val message = error.message ?: "Gagal masuk. Periksa koneksi internet Anda."
-                        _uiState.update { it.copy(errorMessage = message) }
-                        _events.send(AuthEvent.ShowSnackbar(message))
-                    }
-                },
-            )
-            _uiState.update { it.copy(isLoading = false) }
+            try {
+                val result = authRepository.signIn(context)
+                result.fold(
+                    onSuccess = {
+                        val hasSeen = preferencesRepository.hasSeenDriveOnboarding.first()
+                        if (hasSeen) {
+                            _events.send(AuthEvent.NavigateToHome)
+                        } else {
+                            _events.send(AuthEvent.NavigateToDriveOnboarding)
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) {
+                            _uiState.update { it.copy(errorMessage = null) }
+                        } else {
+                            val message = error.message ?: "Gagal masuk. Periksa koneksi internet Anda."
+                            _uiState.update { it.copy(errorMessage = message) }
+                            _events.send(AuthEvent.ShowSnackbar(message))
+                        }
+                    },
+                )
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
+            }
         }
     }
 
     fun completeDriveOnboarding(activity: Activity? = null) {
+        if (_uiState.value.isDriveConnecting) return
         val manager = driveAuthManager
         if (manager == null) {
             viewModelScope.launch {
@@ -113,23 +115,11 @@ class AuthViewModel(
         }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isDriveConnecting = true) }
-            val result = if (activity != null) manager.authorize(activity) else manager.authorize()
-            when (result) {
-                is DriveAuthResult.Granted -> {
-                    preferencesRepository.setSeenDriveOnboarding(true)
-                    _uiState.update { it.copy(isDriveConnecting = false) }
-                    _events.send(AuthEvent.NavigateToHome)
-                }
-                is DriveAuthResult.NeedsConsent -> {
-                    val request = IntentSenderRequest.Builder(result.pendingIntent).build()
-                    _uiState.update { it.copy(isDriveConnecting = false) }
-                    _events.send(AuthEvent.LaunchConsent(request))
-                }
-                is DriveAuthResult.Failed -> {
-                    _uiState.update { it.copy(isDriveConnecting = false, errorMessage = result.reason) }
-                    _events.send(AuthEvent.ShowSnackbar(result.reason))
-                }
+            _uiState.update { it.copy(isDriveConnecting = true, errorMessage = null) }
+            try {
+                handleOnboardingConsentOutcome(DriveConsentCoordinator.authorize(manager, activity))
+            } finally {
+                _uiState.update { it.copy(isDriveConnecting = false) }
             }
         }
     }
@@ -138,13 +128,30 @@ class AuthViewModel(
         resultCode: Int,
         data: Intent?,
     ) {
-        val manager = driveAuthManager
+        val manager = driveAuthManager ?: return
         viewModelScope.launch {
-            preferencesRepository.setSeenDriveOnboarding(true)
-            if (resultCode == Activity.RESULT_OK && manager != null) {
-                manager.handleConsentResult(data)
+            _uiState.update { it.copy(isDriveConnecting = true) }
+            try {
+                handleOnboardingConsentOutcome(DriveConsentCoordinator.handleConsentResult(manager, resultCode, data))
+            } finally {
+                _uiState.update { it.copy(isDriveConnecting = false) }
             }
-            _events.send(AuthEvent.NavigateToHome)
+        }
+    }
+
+    private suspend fun handleOnboardingConsentOutcome(outcome: DriveConsentOutcome) {
+        when (outcome) {
+            is DriveConsentOutcome.Granted -> {
+                preferencesRepository.setSeenDriveOnboarding(true)
+                _events.send(AuthEvent.NavigateToHome)
+            }
+            is DriveConsentOutcome.NeedsConsent -> _events.send(AuthEvent.LaunchConsent(outcome.request))
+            is DriveConsentOutcome.Cancelled ->
+                _events.send(AuthEvent.ShowSnackbar("Izin akses Google Drive dibatalkan"))
+            is DriveConsentOutcome.Failed -> {
+                _uiState.update { it.copy(errorMessage = outcome.reason) }
+                _events.send(AuthEvent.ShowSnackbar(outcome.reason))
+            }
         }
     }
 
@@ -159,26 +166,20 @@ class AuthViewModel(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
-    fun signOut() {
-        viewModelScope.launch {
-            authRepository.signOut()
-        }
-    }
-
     companion object {
         fun provideFactory(
             authRepository: AuthRepository,
             preferencesRepository: PreferencesRepository,
             driveAuthManager: DriveAuthManager? = null,
         ): ViewModelProvider.Factory =
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            viewModelFactory {
+                initializer {
                     AuthViewModel(
                         authRepository = authRepository,
                         preferencesRepository = preferencesRepository,
                         driveAuthManager = driveAuthManager,
-                    ) as T
+                    )
+                }
             }
     }
 }

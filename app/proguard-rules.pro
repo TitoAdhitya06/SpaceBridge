@@ -41,12 +41,13 @@
 -keep class * extends androidx.work.CoroutineWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
 
 # Firebase & Google Play Services
 -keepattributes *Annotation*
 -dontwarn com.google.android.gms.**
--keepclassmembers class com.example.spacebridgeapp.core.data.notes.NoteDto { *; }
--keepclassmembers class com.example.spacebridgeapp.core.data.notes.ChecklistItemDto { *; }
 -keepclassmembers class * {
     @com.google.firebase.firestore.PropertyName <fields>;
     @com.google.firebase.firestore.PropertyName <methods>;

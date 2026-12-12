@@ -6,10 +6,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.auth.AuthRepository
 import com.example.spacebridgeapp.core.data.cache.FileCacheManager
 import com.example.spacebridgeapp.core.data.drive.DriveAuthManager
-import com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+import com.example.spacebridgeapp.core.data.drive.DriveConsentCoordinator
+import com.example.spacebridgeapp.core.data.drive.DriveConsentOutcome
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
 import com.example.spacebridgeapp.core.model.AppUser
@@ -33,6 +36,8 @@ sealed interface SettingsEvent {
     data class LaunchConsent(
         val intentSenderRequest: IntentSenderRequest,
     ) : SettingsEvent
+
+    data object SignedOut : SettingsEvent
 }
 
 enum class ThemeOption(
@@ -60,14 +65,12 @@ data class SettingsUiState(
     val isWifiOnlyUpload: Boolean = true,
     val isConnected: Boolean = true,
     val cacheSizeBytes: Long = 0L,
-    val maxCacheSizeBytes: Long = 300 * 1024 * 1024L,
     val isClearingCache: Boolean = false,
     val isCacheClearedSuccess: Boolean = false,
     val isDeletingAccount: Boolean = false,
     val deleteAccountError: String? = null,
     val themeOption: ThemeOption = ThemeOption.SYSTEM,
     val appVersion: String = "v3.0 (Build 30)",
-    val isLoading: Boolean = false,
     val isSignedOut: Boolean = false,
 )
 
@@ -92,34 +95,41 @@ class SettingsViewModel(
         val isSignedOut: Boolean = false,
     )
 
-    private val userAndDriveFlow =
-        combine(
-            authRepository.currentUser,
-            preferencesRepository.isDriveAuthorized,
-        ) { user, isDriveAuthorized ->
-            Pair(user, isDriveAuthorized)
+    private data class AccountState(
+        val user: AppUser?,
+        val isDriveAuthorized: Boolean,
+    )
+
+    private data class PrefsState(
+        val wifiOnly: Boolean,
+        val themeOption: ThemeOption,
+    )
+
+    private val driveAuthFlow: Flow<Boolean> =
+        driveAuthManager?.isAuthorized ?: preferencesRepository.isDriveAuthorized
+
+    private val accountFlow =
+        combine(authRepository.currentUser, driveAuthFlow) { user, isDriveAuthorized ->
+            AccountState(user, isDriveAuthorized)
         }
 
     private val prefsFlow =
-        combine(
-            preferencesRepository.isWifiOnlyUpload,
-            preferencesRepository.themeMode,
-        ) { wifiOnly, themeMode ->
-            Pair(wifiOnly, ThemeOption.fromModeValue(themeMode))
+        combine(preferencesRepository.isWifiOnlyUpload, preferencesRepository.themeMode) { wifiOnly, themeMode ->
+            PrefsState(wifiOnly, ThemeOption.fromModeValue(themeMode))
         }
 
     val uiState: StateFlow<SettingsUiState> =
         combine(
-            userAndDriveFlow,
+            accountFlow,
             prefsFlow,
             networkObserver.isConnected,
             localState,
-        ) { userAndDrive, prefs, isConnected, local ->
+        ) { account, prefs, isConnected, local ->
             SettingsUiState(
-                currentUser = userAndDrive.first,
-                isDriveAuthorized = userAndDrive.second,
-                isWifiOnlyUpload = prefs.first,
-                themeOption = prefs.second,
+                currentUser = account.user,
+                isDriveAuthorized = account.isDriveAuthorized,
+                isWifiOnlyUpload = prefs.wifiOnly,
+                themeOption = prefs.themeOption,
                 isConnected = isConnected,
                 cacheSizeBytes = local.cacheSizeBytes,
                 isClearingCache = local.isClearingCache,
@@ -162,17 +172,25 @@ class SettingsViewModel(
 
         viewModelScope.launch {
             localState.update { it.copy(isClearingCache = true, isCacheClearedSuccess = false) }
-            fileCacheManager.clearCache()
-            val newSize = fileCacheManager.getCacheSizeBytes()
-            localState.update {
-                it.copy(
-                    isClearingCache = false,
-                    isCacheClearedSuccess = true,
-                    cacheSizeBytes = newSize,
-                )
+            val cleared =
+                try {
+                    fileCacheManager.clearCache()
+                    val newSize = fileCacheManager.getCacheSizeBytes()
+                    localState.update {
+                        it.copy(
+                            isCacheClearedSuccess = true,
+                            cacheSizeBytes = newSize,
+                        )
+                    }
+                    true
+                } finally {
+                    localState.update { it.copy(isClearingCache = false) }
+                }
+
+            if (cleared) {
+                delay(2000L)
+                localState.update { it.copy(isCacheClearedSuccess = false) }
             }
-            delay(2000L)
-            localState.update { it.copy(isCacheClearedSuccess = false) }
         }
     }
 
@@ -180,6 +198,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             authRepository.signOut()
             localState.update { it.copy(isSignedOut = true) }
+            _events.send(SettingsEvent.SignedOut)
         }
     }
 
@@ -191,22 +210,17 @@ class SettingsViewModel(
 
         viewModelScope.launch {
             localState.update { it.copy(isDeletingAccount = true, deleteAccountError = null) }
-            val result = authRepository.deleteAccount(activity, trashDriveFolder)
-            if (result.isSuccess) {
-                localState.update {
-                    it.copy(
-                        isDeletingAccount = false,
-                        isSignedOut = true,
-                    )
+            try {
+                val result = authRepository.deleteAccount(activity, trashDriveFolder)
+                if (result.isSuccess) {
+                    localState.update { it.copy(isSignedOut = true) }
+                    _events.send(SettingsEvent.SignedOut)
+                } else {
+                    val error = result.exceptionOrNull()?.message ?: "Gagal menghapus akun"
+                    localState.update { it.copy(deleteAccountError = error) }
                 }
-            } else {
-                val error = result.exceptionOrNull()?.message ?: "Gagal menghapus akun"
-                localState.update {
-                    it.copy(
-                        isDeletingAccount = false,
-                        deleteAccountError = error,
-                    )
-                }
+            } finally {
+                localState.update { it.copy(isDeletingAccount = false) }
             }
         }
     }
@@ -218,19 +232,7 @@ class SettingsViewModel(
     fun connectDrive(activity: Activity? = null) {
         val manager = driveAuthManager ?: return
         viewModelScope.launch {
-            val result = if (activity != null) manager.authorize(activity) else manager.authorize()
-            when (result) {
-                is DriveAuthResult.Granted -> {
-                    _events.send(SettingsEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
-                }
-                is DriveAuthResult.NeedsConsent -> {
-                    val request = IntentSenderRequest.Builder(result.pendingIntent).build()
-                    _events.send(SettingsEvent.LaunchConsent(request))
-                }
-                is DriveAuthResult.Failed -> {
-                    _events.send(SettingsEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${result.reason}"))
-                }
-            }
+            handleConsentOutcome(DriveConsentCoordinator.authorize(manager, activity))
         }
     }
 
@@ -239,25 +241,18 @@ class SettingsViewModel(
         data: Intent?,
     ) {
         val manager = driveAuthManager ?: return
-        if (resultCode != Activity.RESULT_OK) {
-            viewModelScope.launch {
-                _events.send(SettingsEvent.ShowSnackbar("Izin akses Google Drive dibatalkan"))
-            }
-            return
-        }
         viewModelScope.launch {
-            when (val result = manager.handleConsentResult(data)) {
-                is DriveAuthResult.Granted -> {
-                    _events.send(SettingsEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
-                }
-                is DriveAuthResult.NeedsConsent -> {
-                    val request = IntentSenderRequest.Builder(result.pendingIntent).build()
-                    _events.send(SettingsEvent.LaunchConsent(request))
-                }
-                is DriveAuthResult.Failed -> {
-                    _events.send(SettingsEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${result.reason}"))
-                }
-            }
+            handleConsentOutcome(DriveConsentCoordinator.handleConsentResult(manager, resultCode, data))
+        }
+    }
+
+    private suspend fun handleConsentOutcome(outcome: DriveConsentOutcome) {
+        when (outcome) {
+            is DriveConsentOutcome.Granted -> _events.send(SettingsEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
+            is DriveConsentOutcome.NeedsConsent -> _events.send(SettingsEvent.LaunchConsent(outcome.request))
+            is DriveConsentOutcome.Cancelled -> _events.send(SettingsEvent.ShowSnackbar("Izin akses Google Drive dibatalkan"))
+            is DriveConsentOutcome.Failed ->
+                _events.send(SettingsEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${outcome.reason}"))
         }
     }
 
@@ -269,16 +264,16 @@ class SettingsViewModel(
             networkObserver: NetworkObserver,
             driveAuthManager: DriveAuthManager? = null,
         ): ViewModelProvider.Factory =
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            viewModelFactory {
+                initializer {
                     SettingsViewModel(
                         authRepository = authRepository,
                         preferencesRepository = preferencesRepository,
                         fileCacheManager = fileCacheManager,
                         networkObserver = networkObserver,
                         driveAuthManager = driveAuthManager,
-                    ) as T
+                    )
+                }
             }
     }
 }

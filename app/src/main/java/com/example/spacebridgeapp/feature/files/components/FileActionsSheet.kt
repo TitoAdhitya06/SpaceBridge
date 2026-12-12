@@ -18,17 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,12 +41,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.spacebridgeapp.core.model.DriveFile
-import com.example.spacebridgeapp.core.model.FileCategory
 import com.example.spacebridgeapp.core.util.formatFileSize
 import com.example.spacebridgeapp.core.util.formatRelativeDateTime
+import com.example.spacebridgeapp.ui.components.FileTypeIconBadge
 import com.example.spacebridgeapp.ui.components.OrganicInsetDivider
 import com.example.spacebridgeapp.ui.components.OrganicSurfaceGroup
-import com.example.spacebridgeapp.ui.theme.SpaceBridgeColorScheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,7 +64,6 @@ fun FileActionsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = SpaceBridgeTheme.colors
     val shapes = SpaceBridgeTheme.shapes
-    val iconMeta = getFileVisualMeta(file.category, file.mimeType, colors)
     val sizeText = formatFileSize(file.sizeBytes)
     val dateText = formatRelativeDateTime(file.createdAt)
 
@@ -113,21 +106,12 @@ fun FileActionsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Box(
-                        modifier =
-                            Modifier
-                                .size(44.dp)
-                                .clip(shapes.inner)
-                                .background(iconMeta.backgroundColor),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = iconMeta.icon,
-                            contentDescription = null,
-                            tint = iconMeta.iconColor,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                    FileTypeIconBadge(
+                        category = file.category,
+                        mimeType = file.mimeType,
+                        size = 44.dp,
+                        iconSize = 22.dp,
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = file.name,
@@ -257,50 +241,3 @@ private fun FileActionRow(
         )
     }
 }
-
-data class FileVisualMeta(
-    val icon: ImageVector,
-    val iconColor: Color,
-    val backgroundColor: Color,
-)
-
-fun getFileVisualMeta(
-    category: FileCategory,
-    mimeType: String,
-    colors: SpaceBridgeColorScheme,
-): FileVisualMeta =
-    when (category) {
-        FileCategory.DOCUMENT -> {
-            if (mimeType.contains("pdf", ignoreCase = true)) {
-                FileVisualMeta(
-                    icon = Icons.Default.PictureAsPdf,
-                    iconColor = colors.danger,
-                    backgroundColor = colors.dangerContainer,
-                )
-            } else {
-                FileVisualMeta(
-                    icon = Icons.Default.Description,
-                    iconColor = colors.info,
-                    backgroundColor = colors.infoContainer,
-                )
-            }
-        }
-        FileCategory.SPREADSHEET ->
-            FileVisualMeta(
-                icon = Icons.Default.TableChart,
-                iconColor = colors.success,
-                backgroundColor = colors.successContainer,
-            )
-        FileCategory.IMAGE ->
-            FileVisualMeta(
-                icon = Icons.Default.Image,
-                iconColor = colors.warning,
-                backgroundColor = colors.warningContainer,
-            )
-        FileCategory.OTHER ->
-            FileVisualMeta(
-                icon = Icons.AutoMirrored.Filled.InsertDriveFile,
-                iconColor = colors.textSecondary,
-                backgroundColor = colors.surfaceMuted,
-            )
-    }

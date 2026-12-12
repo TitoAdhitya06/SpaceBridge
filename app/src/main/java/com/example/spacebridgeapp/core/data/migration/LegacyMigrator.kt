@@ -1,5 +1,11 @@
 package com.example.spacebridgeapp.core.data.migration
 
+import com.example.spacebridgeapp.core.data.commitChunkedBatch
+import com.example.spacebridgeapp.core.data.notes.toFirestoreMap
+import com.example.spacebridgeapp.core.model.ChecklistItem
+import com.example.spacebridgeapp.core.model.Note
+import com.example.spacebridgeapp.core.model.NoteStatus
+import com.example.spacebridgeapp.core.model.NoteType
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentReference
@@ -8,6 +14,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.firestore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -33,6 +40,8 @@ class LegacyMigrator(
                         .await()
                 if (!userDoc.exists()) return@withContext true
                 userDoc.getTimestamp("migratedV3At") == null
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 false
             }
@@ -59,25 +68,17 @@ class LegacyMigrator(
 
                 val notesCol = firestore.collection("users").document(uid).collection("notes")
                 val documents = legacySnapshot.documents
-                var totalMigrated = 0
 
-                val chunkSize = 200
-                val chunks = documents.chunked(chunkSize)
-
-                for (chunk in chunks) {
-                    val batch = firestore.batch()
-                    for (legacyDoc in chunk) {
-                        val v3Map = convertLegacyDocToV3Map(legacyDoc)
-                        val targetDocRef = notesCol.document(legacyDoc.id)
-                        batch.set(targetDocRef, v3Map)
-                        batch.delete(legacyDoc.reference)
-                    }
-                    batch.commit().await()
-                    totalMigrated += chunk.size
+                firestore.commitChunkedBatch(documents, chunkSize = 200) { legacyDoc ->
+                    val v3Map = convertLegacyDocToV3Map(legacyDoc)
+                    set(notesCol.document(legacyDoc.id), v3Map)
+                    delete(legacyDoc.reference)
                 }
 
                 markMigrationCompleted(userDocRef, userSnapshot.exists())
-                Result.success(MigrationReport(notesMigrated = totalMigrated, alreadyMigrated = false))
+                Result.success(MigrationReport(notesMigrated = documents.size, alreadyMigrated = false))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -108,49 +109,42 @@ class LegacyMigrator(
             val waktu = legacyData["waktu"] as? Timestamp
             val isChecklist = tipe.equals("list", ignoreCase = true) || tipe.equals("checklist", ignoreCase = true)
 
-            val v3Type = if (isChecklist) "checklist" else "text"
-            val v3Body = if (isChecklist) "" else isi.take(20000)
-
             val rawItems = legacyData["items"] as? List<*> ?: emptyList<Any?>()
-            val v3Items =
+            val items =
                 if (isChecklist) {
-                    rawItems.take(500).mapIndexed { index, raw ->
+                    rawItems.mapIndexed { index, raw ->
                         val itemMap = raw as? Map<*, *>
                         val text =
-                            (
-                                itemMap?.get("teks") as? String
-                                    ?: itemMap?.get("text") as? String
-                                    ?: ""
-                            ).take(1000)
+                            itemMap?.get("teks") as? String
+                                ?: itemMap?.get("text") as? String
+                                ?: ""
                         val checked = itemMap?.get("checked") as? Boolean ?: false
                         val id =
                             (itemMap?.get("id") as? String)?.takeIf { it.isNotBlank() }
                                 ?: "item-${index + 1}-${UUID.randomUUID().toString().take(6)}"
-
-                        mapOf(
-                            "id" to id,
-                            "text" to text,
-                            "checked" to checked,
-                        )
+                        ChecklistItem(id = id, text = text, checked = checked)
                     }
                 } else {
-                    emptyList<Map<String, Any>>()
+                    emptyList()
                 }
 
-            return mapOf(
-                "type" to v3Type,
-                "title" to judul.take(200),
-                "body" to v3Body,
-                "items" to v3Items,
-                "pinned" to pinned,
-                "labelIds" to emptyList<String>(),
-                "attachmentIds" to emptyList<String>(),
-                "status" to "active",
-                "trashedAt" to null,
-                "createdAt" to (waktu ?: FieldValue.serverTimestamp()),
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "schemaVersion" to 1,
-            )
+            val note =
+                Note(
+                    id = "",
+                    type = if (isChecklist) NoteType.CHECKLIST else NoteType.TEXT,
+                    title = judul,
+                    body = if (isChecklist) "" else isi,
+                    items = items,
+                    pinned = pinned,
+                    labelIds = emptyList(),
+                    attachmentIds = emptyList(),
+                    status = NoteStatus.ACTIVE,
+                    trashedAt = null,
+                    createdAt = waktu?.toInstant(),
+                    updatedAt = null,
+                )
+
+            return note.toFirestoreMap()
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.spacebridgeapp.core.data.notes
 
+import com.example.spacebridgeapp.core.data.toTimestamp
 import com.example.spacebridgeapp.core.model.ChecklistItem
 import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteStatus
@@ -13,7 +14,7 @@ import java.time.Instant
 
 class NoteDtoTest {
     @Test
-    fun `test Note text type to NoteDto and back to Note`() {
+    fun `test Note text type round trips through toFirestoreMap and parseNote`() {
         val now = Instant.ofEpochSecond(1700000000, 123000000)
         val note =
             Note(
@@ -32,20 +33,10 @@ class NoteDtoTest {
                 hasPendingWrites = false,
             )
 
-        val dto = NoteDto.fromDomain(note)
-        assertEquals("text", dto.type)
-        assertEquals("Judul Catatan", dto.title)
-        assertEquals("Isi teks catatan penting", dto.body)
-        assertTrue(dto.items.isEmpty())
-        assertTrue(dto.pinned)
-        assertEquals(listOf("label-1", "label-2"), dto.labelIds)
-        assertEquals(listOf("file-1"), dto.attachmentIds)
-        assertEquals("active", dto.status)
-        assertNull(dto.trashedAt)
-        assertEquals(1700000000L, dto.createdAt?.seconds)
-        assertEquals(1, dto.schemaVersion)
+        val map = note.toFirestoreMap().toMutableMap()
+        map["updatedAt"] = now.toTimestamp()
 
-        val restoredNote = dto.toDomain(id = "note-123", hasPendingWrites = true)
+        val restoredNote = parseNote(id = "note-123", data = map, hasPendingWrites = true)
         assertEquals("note-123", restoredNote.id)
         assertEquals(NoteType.TEXT, restoredNote.type)
         assertEquals("Judul Catatan", restoredNote.title)
@@ -62,7 +53,7 @@ class NoteDtoTest {
     }
 
     @Test
-    fun `test Note checklist type to NoteDto and back to Note`() {
+    fun `test Note checklist type round trips through toFirestoreMap and parseNote`() {
         val items =
             listOf(
                 ChecklistItem(id = "item-1", text = "Beli kopi", checked = false),
@@ -84,17 +75,11 @@ class NoteDtoTest {
                 updatedAt = Instant.now(),
             )
 
-        val dto = NoteDto.fromDomain(note)
-        assertEquals("checklist", dto.type)
-        assertEquals("", dto.body)
-        assertEquals(2, dto.items.size)
-        assertEquals("item-1", dto.items[0].id)
-        assertEquals("Beli kopi", dto.items[0].text)
-        assertEquals(false, dto.items[0].checked)
-        assertEquals("item-2", dto.items[1].id)
-        assertEquals(true, dto.items[1].checked)
+        val map = note.toFirestoreMap()
+        assertEquals("checklist", map["type"])
+        assertEquals("", map["body"])
 
-        val restored = dto.toDomain(id = "check-1")
+        val restored = parseNote(id = "check-1", data = map)
         assertEquals(NoteType.CHECKLIST, restored.type)
         assertEquals(NoteStatus.ARCHIVED, restored.status)
         assertEquals(2, restored.items.size)
@@ -178,7 +163,6 @@ class NoteDtoTest {
 
         val map = note.toFirestoreMap()
         assertEquals(200, (map["title"] as String).length)
-        // Checklist body is always empty
         assertEquals("", map["body"])
         assertEquals(500, (map["items"] as List<*>).size)
         assertEquals(10, (map["labelIds"] as List<*>).size)

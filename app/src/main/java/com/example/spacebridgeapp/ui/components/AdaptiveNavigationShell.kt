@@ -69,7 +69,7 @@ enum class TopLevelDestination(
 
 @Composable
 fun AdaptiveNavigationShell(
-    currentDestination: TopLevelDestination,
+    currentDestination: TopLevelDestination?,
     onDestinationSelected: (TopLevelDestination) -> Unit,
     user: AppUser?,
     widthClass: SpaceBridgeWidthClass,
@@ -77,72 +77,54 @@ fun AdaptiveNavigationShell(
     content: @Composable () -> Unit,
 ) {
     val colors = SpaceBridgeTheme.colors
+    val showBottomBar = currentDestination != null && widthClass == SpaceBridgeWidthClass.COMPACT
 
-    when (widthClass) {
-        SpaceBridgeWidthClass.COMPACT -> {
-            CompositionLocalProvider(LocalShellBottomPadding provides 76.dp) {
-                Box(
-                    modifier =
-                        modifier
-                            .fillMaxSize()
-                            .background(colors.background),
-                ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        content()
-                    }
-                    CompactDockedNavigationBar(
-                        currentDestination = currentDestination,
-                        onDestinationSelected = onDestinationSelected,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
-                }
-            }
-        }
-        SpaceBridgeWidthClass.MEDIUM -> {
-            CompositionLocalProvider(LocalShellBottomPadding provides 0.dp) {
-                Row(
-                    modifier =
-                        modifier
-                            .fillMaxSize()
-                            .background(colors.background),
-                ) {
+    CompositionLocalProvider(LocalShellBottomPadding provides if (showBottomBar) 76.dp else 0.dp) {
+        if (currentDestination != null && widthClass != SpaceBridgeWidthClass.COMPACT) {
+            Row(
+                modifier =
+                    modifier
+                        .fillMaxSize()
+                        .background(colors.background),
+            ) {
+                if (widthClass == SpaceBridgeWidthClass.MEDIUM) {
                     TabletNavigationRail(
                         currentDestination = currentDestination,
                         onDestinationSelected = onDestinationSelected,
                         user = user,
                     )
-                    Box(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                    ) {
-                        content()
-                    }
-                }
-            }
-        }
-        SpaceBridgeWidthClass.EXPANDED -> {
-            CompositionLocalProvider(LocalShellBottomPadding provides 0.dp) {
-                Row(
-                    modifier =
-                        modifier
-                            .fillMaxSize()
-                            .background(colors.background),
-                ) {
+                } else {
                     TabletPermanentDrawer(
                         currentDestination = currentDestination,
                         onDestinationSelected = onDestinationSelected,
                         user = user,
                     )
-                    Box(
-                        modifier =
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight(),
-                    ) {
-                        content()
-                    }
+                }
+                Box(
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                ) {
+                    content()
+                }
+            }
+        } else {
+            Box(
+                modifier =
+                    modifier
+                        .fillMaxSize()
+                        .background(colors.background),
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    content()
+                }
+                if (currentDestination != null) {
+                    CompactDockedNavigationBar(
+                        currentDestination = currentDestination,
+                        onDestinationSelected = onDestinationSelected,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    )
                 }
             }
         }

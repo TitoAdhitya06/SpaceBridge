@@ -1,6 +1,5 @@
 package com.example.spacebridgeapp.feature.auth
 
-import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,6 +50,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.R
+import com.example.spacebridgeapp.core.util.findActivity
 import com.example.spacebridgeapp.ui.components.OrganicErrorBanner
 import com.example.spacebridgeapp.ui.components.SpaceBridgeBrandMark
 import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
@@ -84,7 +84,7 @@ fun LoginScreen(
     LoginContent(
         uiState = uiState,
         onSignInClick = {
-            viewModel.signIn(context as? Activity ?: context)
+            viewModel.signIn(context.findActivity() ?: context)
         },
         onDismissError = viewModel::dismissError,
         snackbarHostState = snackbarHostState,

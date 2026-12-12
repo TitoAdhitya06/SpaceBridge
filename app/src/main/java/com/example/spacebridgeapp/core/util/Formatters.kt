@@ -7,6 +7,11 @@ import java.util.Locale
 
 val LocaleIndonesia: Locale = Locale.forLanguageTag("id-ID")
 
+private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy", LocaleIndonesia)
+private val DATE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", LocaleIndonesia)
+private val TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", LocaleIndonesia)
+private val SHORT_DATE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm", LocaleIndonesia)
+
 /**
  * Format ukuran berkas ke representasi B, KB, MB, atau GB.
  */
@@ -49,8 +54,7 @@ fun formatDate(
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
     if (instant == null) return "-"
-    val formatter = DateTimeFormatter.ofPattern("d MMM yyyy", LocaleIndonesia).withZone(zoneId)
-    return formatter.format(instant)
+    return DATE_FORMATTER.withZone(zoneId).format(instant)
 }
 
 /**
@@ -61,8 +65,7 @@ fun formatDateTime(
     zoneId: ZoneId = ZoneId.systemDefault(),
 ): String {
     if (instant == null) return "-"
-    val formatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", LocaleIndonesia).withZone(zoneId)
-    return formatter.format(instant)
+    return DATE_TIME_FORMATTER.withZone(zoneId).format(instant)
 }
 
 /**
@@ -81,19 +84,12 @@ fun formatRelativeDateTime(
 
     val itemDate = instant.atZone(zoneId).toLocalDate()
     val today = now.atZone(zoneId).toLocalDate()
-    val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", LocaleIndonesia).withZone(zoneId)
-    val timeString = timeFormatter.format(instant)
+    val timeString = TIME_FORMATTER.withZone(zoneId).format(instant)
 
     return when {
         itemDate == today -> "Hari ini $timeString"
         itemDate == today.minusDays(1) -> "Kemarin $timeString"
-        itemDate.year == today.year -> {
-            val formatter = DateTimeFormatter.ofPattern("d MMM, HH:mm", LocaleIndonesia).withZone(zoneId)
-            formatter.format(instant)
-        }
-        else -> {
-            val formatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", LocaleIndonesia).withZone(zoneId)
-            formatter.format(instant)
-        }
+        itemDate.year == today.year -> SHORT_DATE_TIME_FORMATTER.withZone(zoneId).format(instant)
+        else -> DATE_TIME_FORMATTER.withZone(zoneId).format(instant)
     }
 }

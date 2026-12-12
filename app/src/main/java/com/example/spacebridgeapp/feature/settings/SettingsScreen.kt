@@ -1,8 +1,5 @@
 package com.example.spacebridgeapp.feature.settings
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -20,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,19 +31,15 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,37 +59,39 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.core.model.AppUser
+import com.example.spacebridgeapp.core.util.findActivity
 import com.example.spacebridgeapp.core.util.formatFileSize
 import com.example.spacebridgeapp.feature.settings.components.DeleteAccountDialog
 import com.example.spacebridgeapp.ui.components.LocalShellBottomPadding
+import com.example.spacebridgeapp.ui.components.OrganicConfirmDialog
 import com.example.spacebridgeapp.ui.components.OrganicInsetDivider
+import com.example.spacebridgeapp.ui.components.OrganicScreenScaffold
 import com.example.spacebridgeapp.ui.components.OrganicSectionHeader
 import com.example.spacebridgeapp.ui.components.OrganicStatusPill
 import com.example.spacebridgeapp.ui.components.OrganicSurfaceGroup
-import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.components.UserAvatarBadge
-import com.example.spacebridgeapp.ui.components.computeInitials
+import com.example.spacebridgeapp.ui.components.horizontalPadding
 import com.example.spacebridgeapp.ui.components.rememberSpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeAppTheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 import com.example.spacebridgeapp.ui.theme.tactilePress
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
-private fun Context.findActivity(): Activity? {
-    var current = this
-    while (current is ContextWrapper) {
-        if (current is Activity) return current
-        current = current.baseContext
-    }
-    return null
+private sealed interface SettingsDialog {
+    data object SignOut : SettingsDialog
+
+    data object DeleteAccount : SettingsDialog
+
+    data class Info(
+        val title: String,
+        val body: String,
+    ) : SettingsDialog
 }
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onNavigateBack: () -> Unit,
     onSignedOut: () -> Unit,
-    onDeleteAccountClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -111,15 +105,12 @@ fun SettingsScreen(
             viewModel.handleConsentResult(result.resultCode, result.data)
         }
 
-    LaunchedEffect(uiState.isSignedOut) {
-        if (uiState.isSignedOut) onSignedOut()
-    }
-
     LaunchedEffect(viewModel.events) {
-        viewModel.events.collectLatest { event ->
+        viewModel.events.collect { event ->
             when (event) {
-                is SettingsEvent.ShowSnackbar -> snackbarHostState.showSnackbar(event.message)
+                is SettingsEvent.ShowSnackbar -> launch { snackbarHostState.showSnackbar(event.message) }
                 is SettingsEvent.LaunchConsent -> consentLauncher.launch(event.intentSenderRequest)
+                SettingsEvent.SignedOut -> onSignedOut()
             }
         }
     }
@@ -139,7 +130,6 @@ fun SettingsScreen(
             }
         },
         onDismissDeleteError = viewModel::clearDeleteAccountError,
-        onDeleteAccountClick = onDeleteAccountClick,
         modifier = modifier,
     )
 }
@@ -155,7 +145,6 @@ fun SettingsContent(
     onConfirmDeleteAccount: (Boolean) -> Unit,
     onDismissDeleteError: () -> Unit,
     modifier: Modifier = Modifier,
-    onDeleteAccountClick: (() -> Unit)? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val colors = SpaceBridgeTheme.colors
@@ -163,31 +152,13 @@ fun SettingsContent(
     val widthClass = rememberSpaceBridgeWidthClass()
     val shellBottomPadding = LocalShellBottomPadding.current
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val horizontalPadding =
-        when (widthClass) {
-            SpaceBridgeWidthClass.COMPACT -> 16.dp
-            SpaceBridgeWidthClass.MEDIUM -> 24.dp
-            SpaceBridgeWidthClass.EXPANDED -> 32.dp
-        }
+    val horizontalPadding = widthClass.horizontalPadding
 
-    var showSignOutDialog by remember { mutableStateOf(false) }
-    var showDeleteAccountDialog by remember { mutableStateOf(false) }
-    var infoDialogTitle by remember { mutableStateOf<String?>(null) }
-    var infoDialogBody by remember { mutableStateOf<String?>(null) }
+    var activeDialog by remember { mutableStateOf<SettingsDialog?>(null) }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = colors.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier =
-                    Modifier
-                        .navigationBarsPadding()
-                        .padding(bottom = shellBottomPadding),
-            )
-        },
+    OrganicScreenScaffold(
+        snackbarHostState = snackbarHostState,
+        modifier = modifier,
     ) { innerPadding ->
         Box(
             modifier =
@@ -426,27 +397,36 @@ fun SettingsContent(
                         SettingsNavRow(
                             title = "Kebijakan Privasi",
                             onClick = {
-                                infoDialogTitle = "Kebijakan Privasi"
-                                infoDialogBody =
-                                    "Catatan disimpan di partisi pribadi Firebase Firestore akun Anda. Berkas disimpan di folder /SpaceBridge Google Drive Anda."
+                                activeDialog =
+                                    SettingsDialog.Info(
+                                        title = "Kebijakan Privasi",
+                                        body =
+                                            "Catatan disimpan di partisi pribadi Firebase Firestore akun Anda. Berkas disimpan di folder /SpaceBridge Google Drive Anda.",
+                                    )
                             },
                         )
                         OrganicInsetDivider(startPadding = 16.dp)
                         SettingsNavRow(
                             title = "Lisensi Open Source",
                             onClick = {
-                                infoDialogTitle = "Lisensi Open Source"
-                                infoDialogBody =
-                                    "Menggunakan Jetpack Compose, Material 3, Coroutines, DataStore, WorkManager, Firebase SDK, Retrofit, dan OkHttp."
+                                activeDialog =
+                                    SettingsDialog.Info(
+                                        title = "Lisensi Open Source",
+                                        body =
+                                            "Menggunakan Jetpack Compose, Material 3, Coroutines, DataStore, WorkManager, Firebase SDK, Retrofit, dan OkHttp.",
+                                    )
                             },
                         )
                         OrganicInsetDivider(startPadding = 16.dp)
                         SettingsNavRow(
                             title = "Panduan Singkat",
                             onClick = {
-                                infoDialogTitle = "Panduan Singkat"
-                                infoDialogBody =
-                                    "1. Catatan: Buat catatan teks atau checklist tersinkron.\n2. Berkas: Unggah ke folder /SpaceBridge Google Drive.\n3. Sampah: Item bertahan 30 hari."
+                                activeDialog =
+                                    SettingsDialog.Info(
+                                        title = "Panduan Singkat",
+                                        body =
+                                            "1. Catatan: Buat catatan teks atau checklist tersinkron.\n2. Berkas: Unggah ke folder /SpaceBridge Google Drive.\n3. Sampah: Item bertahan 30 hari.",
+                                    )
                             },
                         )
                     }
@@ -459,20 +439,14 @@ fun SettingsContent(
                             icon = Icons.AutoMirrored.Filled.Logout,
                             title = "Keluar atau Ganti Akun",
                             tint = colors.textPrimary,
-                            onClick = { showSignOutDialog = true },
+                            onClick = { activeDialog = SettingsDialog.SignOut },
                         )
                         OrganicInsetDivider(startPadding = 48.dp)
                         SettingsActionRow(
                             icon = Icons.Default.DeleteForever,
                             title = "Hapus Akun",
                             tint = colors.danger,
-                            onClick = {
-                                if (onDeleteAccountClick != null) {
-                                    onDeleteAccountClick()
-                                } else {
-                                    showDeleteAccountDialog = true
-                                }
-                            },
+                            onClick = { activeDialog = SettingsDialog.DeleteAccount },
                         )
                     }
                 }
@@ -480,94 +454,41 @@ fun SettingsContent(
         }
     }
 
-    if (showSignOutDialog) {
-        AlertDialog(
-            onDismissRequest = { showSignOutDialog = false },
-            containerColor = colors.surface,
-            shape = shapes.dialog,
-            title = {
-                Text(
-                    text = "Keluar dari Akun?",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.textPrimary,
-                )
-            },
-            text = {
-                Text(
-                    text = "Sesi login akan diakhiri dan cache lokal dibersihkan.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showSignOutDialog = false
-                        onSignOut()
-                    },
-                    shape = CircleShape,
-                    colors =
-                        ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.textOnAccent,
-                        ),
-                ) {
-                    Text("Keluar", style = MaterialTheme.typography.labelLarge)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSignOutDialog = false }) {
-                    Text("Batal", color = colors.textSecondary)
-                }
-            },
-        )
-    }
-
-    if (showDeleteAccountDialog) {
-        DeleteAccountDialog(
-            isDeleting = uiState.isDeletingAccount,
-            errorMessage = uiState.deleteAccountError,
-            onConfirmDelete = onConfirmDeleteAccount,
-            onDismiss = {
-                showDeleteAccountDialog = false
-                onDismissDeleteError()
-            },
-        )
-    }
-
-    infoDialogTitle?.let { title ->
-        AlertDialog(
-            onDismissRequest = {
-                infoDialogTitle = null
-                infoDialogBody = null
-            },
-            containerColor = colors.surface,
-            shape = shapes.dialog,
-            title = {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.textPrimary,
-                )
-            },
-            text = {
-                Text(
-                    text = infoDialogBody.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        infoDialogTitle = null
-                        infoDialogBody = null
-                    },
-                ) {
-                    Text("Tutup", color = colors.primary, style = MaterialTheme.typography.labelLarge)
-                }
-            },
-        )
+    when (val dialog = activeDialog) {
+        null -> Unit
+        SettingsDialog.SignOut -> {
+            OrganicConfirmDialog(
+                title = "Keluar dari Akun?",
+                message = "Sesi login akan diakhiri dan cache lokal dibersihkan.",
+                confirmLabel = "Keluar",
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    activeDialog = null
+                    onSignOut()
+                },
+            )
+        }
+        SettingsDialog.DeleteAccount -> {
+            DeleteAccountDialog(
+                isDeleting = uiState.isDeletingAccount,
+                errorMessage = uiState.deleteAccountError,
+                onConfirmDelete = onConfirmDeleteAccount,
+                onDismiss = {
+                    activeDialog = null
+                    onDismissDeleteError()
+                },
+            )
+        }
+        is SettingsDialog.Info -> {
+            OrganicConfirmDialog(
+                title = dialog.title,
+                message = dialog.body,
+                confirmLabel = "Tutup",
+                dismissLabel = null,
+                onDismiss = { activeDialog = null },
+                onConfirm = { activeDialog = null },
+            )
+        }
     }
 }
 
@@ -722,11 +643,6 @@ private fun SettingsActionRow(
         )
     }
 }
-
-fun getInitials(
-    name: String,
-    email: String,
-): String = computeInitials(name, email)
 
 @Preview(name = "Settings Mobile Dark", widthDp = 390, heightDp = 960, showBackground = true)
 @Composable

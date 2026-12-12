@@ -7,9 +7,12 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.auth.AuthRepository
 import com.example.spacebridgeapp.core.data.drive.DriveAuthManager
-import com.example.spacebridgeapp.core.data.drive.DriveAuthResult
+import com.example.spacebridgeapp.core.data.drive.DriveConsentCoordinator
+import com.example.spacebridgeapp.core.data.drive.DriveConsentOutcome
 import com.example.spacebridgeapp.core.data.files.FilesRepository
 import com.example.spacebridgeapp.core.data.files.StorageSummary
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
@@ -24,7 +27,24 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+sealed interface FilesDialogState {
+    data object None : FilesDialogState
+
+    data class Actions(
+        val file: DriveFile,
+    ) : FilesDialogState
+
+    data class Rename(
+        val file: DriveFile,
+    ) : FilesDialogState
+
+    data class Trash(
+        val file: DriveFile,
+    ) : FilesDialogState
+}
 
 data class FilesUiState(
     val files: List<DriveFile> = emptyList(),
@@ -35,16 +55,23 @@ data class FilesUiState(
     val activeUploadingFile: DriveFile? = null,
     val activeUploadProgress: Float = 0f,
     val storageSummary: StorageSummary = StorageSummary(0, 0L),
-    val isDriveAuthorized: Boolean = true,
+    val isDriveAuthorized: Boolean = false,
     val userEmail: String? = null,
     val isOnline: Boolean = true,
-    val isLoading: Boolean = false,
+    val isLoading: Boolean = true,
     val isSyncing: Boolean = false,
     val isOpeningLocalCopy: Boolean = false,
-    val selectedFileForActions: DriveFile? = null,
-    val fileToRename: DriveFile? = null,
-    val fileToTrash: DriveFile? = null,
-)
+    val dialogState: FilesDialogState = FilesDialogState.None,
+) {
+    val selectedFileForActions: DriveFile?
+        get() = (dialogState as? FilesDialogState.Actions)?.file
+
+    val fileToRename: DriveFile?
+        get() = (dialogState as? FilesDialogState.Rename)?.file
+
+    val fileToTrash: DriveFile?
+        get() = (dialogState as? FilesDialogState.Trash)?.file
+}
 
 sealed interface FilesEvent {
     data class ShowSnackbar(
@@ -75,21 +102,26 @@ class FilesViewModel(
     private val authRepository: AuthRepository,
     private val networkObserver: NetworkObserver,
 ) : ViewModel() {
-    private val searchQuery = MutableStateFlow("")
-    private val selectedCategory = MutableStateFlow<FileCategory?>(null)
-    private val isSyncing = MutableStateFlow(false)
-    private val isOpeningLocalCopy = MutableStateFlow(false)
-    private val selectedFileForActions = MutableStateFlow<DriveFile?>(null)
-    private val fileToRename = MutableStateFlow<DriveFile?>(null)
-    private val fileToTrash = MutableStateFlow<DriveFile?>(null)
-    private val storageSummary = MutableStateFlow(StorageSummary(0, 0L))
+    private data class LocalFilesState(
+        val searchQuery: String = "",
+        val selectedCategory: FileCategory? = null,
+        val isSyncing: Boolean = false,
+        val isOpeningLocalCopy: Boolean = false,
+        val dialogState: FilesDialogState = FilesDialogState.None,
+    )
+
+    private data class ExternalFilesState(
+        val files: List<DriveFile>,
+        val progressMap: Map<String, Float>,
+        val isAuth: Boolean,
+        val userEmail: String?,
+        val isOnline: Boolean,
+    )
+
+    private val localState = MutableStateFlow(LocalFilesState())
 
     private val _events = Channel<FilesEvent>(Channel.BUFFERED)
     val events: Flow<FilesEvent> = _events.receiveAsFlow()
-
-    init {
-        refreshStorageSummary()
-    }
 
     private val externalFlow =
         combine(
@@ -108,37 +140,13 @@ class FilesViewModel(
             )
         }
 
-    private val filterFlow =
-        combine(
-            searchQuery,
-            selectedCategory,
-            storageSummary,
-        ) { query, category, storage ->
-            FilterFilesState(query, category, storage)
-        }
-
-    private val dialogFlow =
-        combine(
-            isSyncing,
-            isOpeningLocalCopy,
-            selectedFileForActions,
-            fileToRename,
-            fileToTrash,
-        ) { isSync, isOpening, selectedActions, toRename, toTrash ->
-            DialogFilesState(isSync, isOpening, selectedActions, toRename, toTrash)
-        }
-
     val uiState: StateFlow<FilesUiState> =
-        combine(
-            externalFlow,
-            filterFlow,
-            dialogFlow,
-        ) { external, filter, dialog ->
-            val trimmedQuery = filter.query.trim().lowercase()
+        combine(externalFlow, localState) { external, local ->
+            val trimmedQuery = local.searchQuery.trim().lowercase()
             val filtered =
                 external.files.filter { file ->
                     val matchesQuery = trimmedQuery.isEmpty() || file.name.lowercase().contains(trimmedQuery)
-                    val matchesCategory = filter.category == null || file.category == filter.category
+                    val matchesCategory = local.selectedCategory == null || file.category == local.selectedCategory
                     matchesQuery && matchesCategory
                 }
 
@@ -148,24 +156,32 @@ class FilesViewModel(
                 }
             val activeProgress = if (activeUpload != null) external.progressMap[activeUpload.id] ?: 0f else 0f
 
+            val activeSummaryFiles =
+                external.files.filter {
+                    it.status == FileStatus.READY || it.status == FileStatus.UPLOADING
+                }
+            val derivedSummary =
+                StorageSummary(
+                    fileCount = activeSummaryFiles.size,
+                    totalSizeBytes = activeSummaryFiles.sumOf { it.sizeBytes ?: 0L },
+                )
+
             FilesUiState(
                 files = external.files,
                 filteredFiles = filtered,
-                searchQuery = filter.query,
-                selectedCategory = filter.category,
+                searchQuery = local.searchQuery,
+                selectedCategory = local.selectedCategory,
                 uploadProgressMap = external.progressMap,
                 activeUploadingFile = activeUpload,
                 activeUploadProgress = activeProgress,
-                storageSummary = filter.storage,
+                storageSummary = derivedSummary,
                 isDriveAuthorized = external.isAuth,
                 userEmail = external.userEmail,
                 isOnline = external.isOnline,
                 isLoading = false,
-                isSyncing = dialog.isSync,
-                isOpeningLocalCopy = dialog.isOpening,
-                selectedFileForActions = dialog.selectedActions,
-                fileToRename = dialog.toRename,
-                fileToTrash = dialog.toTrash,
+                isSyncing = local.isSyncing,
+                isOpeningLocalCopy = local.isOpeningLocalCopy,
+                dialogState = local.dialogState,
             )
         }.stateIn(
             scope = viewModelScope,
@@ -174,30 +190,39 @@ class FilesViewModel(
         )
 
     fun onSearchQueryChanged(query: String) {
-        searchQuery.value = query
+        localState.update { it.copy(searchQuery = query) }
     }
 
     fun onCategorySelected(category: FileCategory?) {
-        selectedCategory.value = category
+        localState.update { it.copy(selectedCategory = category) }
     }
 
     fun onFileSelectedForActions(file: DriveFile?) {
-        selectedFileForActions.value = file
+        localState.update {
+            it.copy(dialogState = if (file != null) FilesDialogState.Actions(file) else FilesDialogState.None)
+        }
     }
 
     fun onFileToRenameSelected(file: DriveFile?) {
-        fileToRename.value = file
+        localState.update {
+            it.copy(dialogState = if (file != null) FilesDialogState.Rename(file) else FilesDialogState.None)
+        }
     }
 
     fun onFileToTrashSelected(file: DriveFile?) {
-        fileToTrash.value = file
+        localState.update {
+            it.copy(dialogState = if (file != null) FilesDialogState.Trash(file) else FilesDialogState.None)
+        }
+    }
+
+    fun dismissDialog() {
+        localState.update { it.copy(dialogState = FilesDialogState.None) }
     }
 
     fun uploadFiles(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val result = filesRepository.enqueueUploads(uris)
-            refreshStorageSummary()
             if (result.failedCount > 0) {
                 val reasonMsg = result.failureReason?.let { " ($it)" } ?: ""
                 _events.send(
@@ -215,14 +240,18 @@ class FilesViewModel(
         viewModelScope.launch {
             filesRepository.cancelUpload(fileId)
             _events.send(FilesEvent.ShowSnackbar("Pengunggahan berkas dibatalkan"))
-            refreshStorageSummary()
         }
     }
 
     fun retryUpload(fileId: String) {
         viewModelScope.launch {
-            filesRepository.retryUpload(fileId)
-            _events.send(FilesEvent.ShowSnackbar("Mencoba ulang pengunggahan berkas"))
+            filesRepository
+                .retryUpload(fileId)
+                .onSuccess {
+                    _events.send(FilesEvent.ShowSnackbar("Mencoba ulang pengunggahan berkas"))
+                }.onFailure { err ->
+                    _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal mengunggah ulang berkas"))
+                }
         }
     }
 
@@ -235,11 +264,10 @@ class FilesViewModel(
 
         viewModelScope.launch {
             val result = filesRepository.rename(fileId, trimmed)
-            fileToRename.value = null
+            dismissDialog()
             result
                 .onSuccess {
                     _events.send(FilesEvent.ShowSnackbar("Nama berkas berhasil diperbarui"))
-                    refreshStorageSummary()
                 }.onFailure { err ->
                     _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal mengubah nama berkas"))
                 }
@@ -249,12 +277,10 @@ class FilesViewModel(
     fun moveToTrash(fileId: String) {
         viewModelScope.launch {
             val result = filesRepository.moveToTrash(fileId)
-            fileToTrash.value = null
-            selectedFileForActions.value = null
+            dismissDialog()
             result
                 .onSuccess {
                     _events.send(FilesEvent.ShowSnackbar("Berkas dipindahkan ke Sampah"))
-                    refreshStorageSummary()
                 }.onFailure { err ->
                     _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal memindahkan ke Sampah"))
                 }
@@ -280,7 +306,7 @@ class FilesViewModel(
     fun saveToDownloads(fileId: String) {
         viewModelScope.launch {
             val result = filesRepository.saveToDownloads(fileId)
-            selectedFileForActions.value = null
+            dismissDialog()
             result
                 .onSuccess {
                     _events.send(FilesEvent.ShowSnackbar("Salinan berkas disimpan ke folder Download"))
@@ -291,29 +317,31 @@ class FilesViewModel(
     }
 
     fun openLocalCopy(file: DriveFile) {
+        if (localState.value.isOpeningLocalCopy) return
         viewModelScope.launch {
-            isOpeningLocalCopy.value = true
-            val result = filesRepository.openLocalCopy(file.id) { }
-            isOpeningLocalCopy.value = false
-            selectedFileForActions.value = null
-            result
-                .onSuccess { uri ->
-                    _events.send(FilesEvent.OpenUri(uri, file.mimeType))
-                }.onFailure { err ->
-                    _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal membuka salinan lokal"))
-                }
+            localState.update { it.copy(isOpeningLocalCopy = true) }
+            try {
+                val result = filesRepository.openLocalCopy(file.id) { }
+                dismissDialog()
+                result
+                    .onSuccess { uri ->
+                        _events.send(FilesEvent.OpenUri(uri, file.mimeType))
+                    }.onFailure { err ->
+                        _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal membuka salinan lokal"))
+                    }
+            } finally {
+                localState.update { it.copy(isOpeningLocalCopy = false) }
+            }
         }
     }
 
     fun openInGoogleDrive(file: DriveFile) {
-        selectedFileForActions.value = null
+        dismissDialog()
         val link = file.webViewLink
-        if (!link.isNullOrBlank()) {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            if (!link.isNullOrBlank()) {
                 _events.send(FilesEvent.OpenWebLink(link))
-            }
-        } else {
-            viewModelScope.launch {
+            } else {
                 _events.send(FilesEvent.ShowSnackbar("Tautan Google Drive belum tersedia untuk berkas ini"))
             }
         }
@@ -321,28 +349,7 @@ class FilesViewModel(
 
     fun connectDrive(activity: Activity? = null) {
         viewModelScope.launch {
-            val result =
-                if (activity != null) {
-                    driveAuthManager.authorize(activity)
-                } else {
-                    driveAuthManager.authorize()
-                }
-            when (result) {
-                is DriveAuthResult.Granted -> {
-                    _events.send(FilesEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
-                    refresh()
-                }
-                is DriveAuthResult.NeedsConsent -> {
-                    val request =
-                        IntentSenderRequest
-                            .Builder(result.pendingIntent)
-                            .build()
-                    _events.send(FilesEvent.LaunchConsent(request))
-                }
-                is DriveAuthResult.Failed -> {
-                    _events.send(FilesEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${result.reason}"))
-                }
-            }
+            handleConsentOutcome(DriveConsentCoordinator.authorize(driveAuthManager, activity))
         }
     }
 
@@ -350,68 +357,37 @@ class FilesViewModel(
         resultCode: Int,
         data: Intent?,
     ) {
-        if (resultCode != Activity.RESULT_OK) {
-            viewModelScope.launch {
-                _events.send(FilesEvent.ShowSnackbar("Izin akses Google Drive dibatalkan"))
-            }
-            return
-        }
         viewModelScope.launch {
-            when (val result = driveAuthManager.handleConsentResult(data)) {
-                is DriveAuthResult.Granted -> {
-                    _events.send(FilesEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
-                    refresh()
-                }
-                is DriveAuthResult.NeedsConsent -> {
-                    val request =
-                        IntentSenderRequest
-                            .Builder(result.pendingIntent)
-                            .build()
-                    _events.send(FilesEvent.LaunchConsent(request))
-                }
-                is DriveAuthResult.Failed -> {
-                    _events.send(FilesEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${result.reason}"))
-                }
+            handleConsentOutcome(DriveConsentCoordinator.handleConsentResult(driveAuthManager, resultCode, data))
+        }
+    }
+
+    private suspend fun handleConsentOutcome(outcome: DriveConsentOutcome) {
+        when (outcome) {
+            is DriveConsentOutcome.Granted -> {
+                _events.send(FilesEvent.ShowSnackbar("Akses Google Drive berhasil terhubung"))
+                refresh()
             }
+            is DriveConsentOutcome.NeedsConsent -> _events.send(FilesEvent.LaunchConsent(outcome.request))
+            is DriveConsentOutcome.Cancelled -> _events.send(FilesEvent.ShowSnackbar("Izin akses Google Drive dibatalkan"))
+            is DriveConsentOutcome.Failed ->
+                _events.send(FilesEvent.ShowSnackbar("Gagal menghubungkan Google Drive: ${outcome.reason}"))
         }
     }
 
     fun refresh() {
+        if (localState.value.isSyncing) return
         viewModelScope.launch {
-            isSyncing.value = true
-            refreshStorageSummary()
-            isSyncing.value = false
+            localState.update { it.copy(isSyncing = true) }
+            try {
+                filesRepository.reconcile(force = true).onFailure { err ->
+                    _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal menyinkronkan berkas"))
+                }
+            } finally {
+                localState.update { it.copy(isSyncing = false) }
+            }
         }
     }
-
-    private fun refreshStorageSummary() {
-        viewModelScope.launch {
-            val summary = filesRepository.storageSummary()
-            storageSummary.value = summary
-        }
-    }
-
-    private data class ExternalFilesState(
-        val files: List<DriveFile> = emptyList(),
-        val progressMap: Map<String, Float> = emptyMap(),
-        val isAuth: Boolean = true,
-        val userEmail: String? = null,
-        val isOnline: Boolean = true,
-    )
-
-    private data class FilterFilesState(
-        val query: String = "",
-        val category: FileCategory? = null,
-        val storage: StorageSummary = StorageSummary(0, 0L),
-    )
-
-    private data class DialogFilesState(
-        val isSync: Boolean = false,
-        val isOpening: Boolean = false,
-        val selectedActions: DriveFile? = null,
-        val toRename: DriveFile? = null,
-        val toTrash: DriveFile? = null,
-    )
 
     companion object {
         fun provideFactory(
@@ -420,15 +396,15 @@ class FilesViewModel(
             authRepository: AuthRepository,
             networkObserver: NetworkObserver,
         ): ViewModelProvider.Factory =
-            object : ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            viewModelFactory {
+                initializer {
                     FilesViewModel(
                         filesRepository = filesRepository,
                         driveAuthManager = driveAuthManager,
                         authRepository = authRepository,
                         networkObserver = networkObserver,
-                    ) as T
+                    )
+                }
             }
     }
 }

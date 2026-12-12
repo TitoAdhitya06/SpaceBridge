@@ -31,7 +31,7 @@ interface FilesRepository {
 
     fun cancelUpload(id: String)
 
-    fun retryUpload(id: String)
+    suspend fun retryUpload(id: String): Result<Unit>
 
     suspend fun rename(
         id: String,
@@ -62,4 +62,6 @@ interface FilesRepository {
     suspend fun storageSummary(): StorageSummary
 
     suspend fun purgeTrashOlderThan(cutoff: Instant)
+
+    fun clearLocalData() {}
 }

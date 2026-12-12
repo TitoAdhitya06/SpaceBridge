@@ -83,6 +83,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.core.model.NoteType
+import com.example.spacebridgeapp.core.util.formatRelativeDateTime
 import com.example.spacebridgeapp.feature.editor.components.ChecklistSection
 import com.example.spacebridgeapp.ui.components.OrganicLoadingState
 import com.example.spacebridgeapp.ui.components.OrganicOfflineBanner
@@ -91,10 +92,6 @@ import com.example.spacebridgeapp.ui.components.rememberSpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeAppTheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 @Composable
 fun EditorScreen(
@@ -119,7 +116,7 @@ fun EditorScreen(
         val observer =
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_PAUSE) {
-                    viewModel.flushAndCleanup()
+                    viewModel.flushPendingChanges()
                 }
             }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -129,7 +126,6 @@ fun EditorScreen(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is EditorEvent.NavigateBack -> onNavigateBack()
                 is EditorEvent.NoteTrashed -> {
                     if (onNoteTrashed != null) {
                         onNoteTrashed(event.noteId)
@@ -137,7 +133,6 @@ fun EditorScreen(
                         onNavigateBack()
                     }
                 }
-                is EditorEvent.ShowToast -> Toast.makeText(context, event.message, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -289,7 +284,7 @@ fun EditorContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = formatMetadataTimestamp(uiState.updatedAt),
+                            text = uiState.updatedAt?.let { formatRelativeDateTime(it) } ?: "Baru saja",
                             style = SpaceBridgeTheme.mono.metricSmall,
                             color = colors.textTertiary,
                             modifier = Modifier.padding(vertical = 4.dp),
@@ -835,24 +830,6 @@ private fun EditorBottomToolbar(
                     color = colors.textTertiary,
                 )
             }
-        }
-    }
-}
-
-private fun formatMetadataTimestamp(instant: Instant?): String {
-    if (instant == null) return "Baru saja"
-    val zoneId = ZoneId.systemDefault()
-    val noteDate = instant.atZone(zoneId).toLocalDate()
-    val today = LocalDate.now(zoneId)
-    val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag("id-ID"))
-    val timeStr = instant.atZone(zoneId).format(timeFormatter)
-
-    return when {
-        noteDate == today -> "Hari ini, $timeStr"
-        noteDate == today.minusDays(1) -> "Kemarin, $timeStr"
-        else -> {
-            val dateFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.forLanguageTag("id-ID"))
-            instant.atZone(zoneId).format(dateFormatter)
         }
     }
 }

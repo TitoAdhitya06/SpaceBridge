@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,13 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,31 +59,45 @@ import com.example.spacebridgeapp.core.model.NoteStatus
 import com.example.spacebridgeapp.core.model.NoteType
 import com.example.spacebridgeapp.core.util.formatDateTime
 import com.example.spacebridgeapp.core.util.formatFileSize
-import com.example.spacebridgeapp.feature.files.components.getFileVisualMeta
+import com.example.spacebridgeapp.ui.components.FileTypeIconBadge
 import com.example.spacebridgeapp.ui.components.LocalShellBottomPadding
+import com.example.spacebridgeapp.ui.components.OrganicConfirmDialog
 import com.example.spacebridgeapp.ui.components.OrganicEmptyState
 import com.example.spacebridgeapp.ui.components.OrganicLoadingState
+import com.example.spacebridgeapp.ui.components.OrganicScreenScaffold
 import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
+import com.example.spacebridgeapp.ui.components.horizontalPadding
 import com.example.spacebridgeapp.ui.components.rememberSpaceBridgeWidthClass
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeAppTheme
 import com.example.spacebridgeapp.ui.theme.SpaceBridgeTheme
 import com.example.spacebridgeapp.ui.theme.tactilePress
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.time.Instant
+
+private sealed interface TrashDialog {
+    data class DeleteNote(
+        val note: Note,
+    ) : TrashDialog
+
+    data class DeleteFile(
+        val file: DriveFile,
+    ) : TrashDialog
+
+    data object EmptyAll : TrashDialog
+}
 
 @Composable
 fun TrashScreen(
     viewModel: TrashViewModel,
-    onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(viewModel) {
-        viewModel.events.collectLatest { event ->
+        viewModel.events.collect { event ->
             when (event) {
-                is TrashEvent.ShowSnackbar -> snackbarHostState.showSnackbar(event.message)
+                is TrashEvent.ShowSnackbar -> launch { snackbarHostState.showSnackbar(event.message) }
             }
         }
     }
@@ -124,34 +132,17 @@ fun TrashContent(
     val shellBottomPadding = LocalShellBottomPadding.current
     val navBarBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val isCompact = widthClass == SpaceBridgeWidthClass.COMPACT
-    val horizontalPadding =
-        when (widthClass) {
-            SpaceBridgeWidthClass.COMPACT -> 16.dp
-            SpaceBridgeWidthClass.MEDIUM -> 24.dp
-            SpaceBridgeWidthClass.EXPANDED -> 32.dp
-        }
+    val horizontalPadding = widthClass.horizontalPadding
     val gridColumns = if (isCompact) GridCells.Fixed(1) else GridCells.Fixed(2)
 
-    var notePendingDelete by remember { mutableStateOf<Note?>(null) }
-    var filePendingDelete by remember { mutableStateOf<DriveFile?>(null) }
-    var showEmptyTrashDialog by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf<TrashDialog?>(null) }
 
     val totalItemsCount = uiState.notesCount + uiState.filesCount
     val canEmptyTrash = totalItemsCount > 0 && !uiState.isPurging
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = colors.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier =
-                    Modifier
-                        .navigationBarsPadding()
-                        .padding(bottom = shellBottomPadding),
-            )
-        },
+    OrganicScreenScaffold(
+        snackbarHostState = snackbarHostState,
+        modifier = modifier,
     ) { innerPadding ->
         Box(
             modifier =
@@ -202,7 +193,7 @@ fun TrashContent(
                             }
 
                             TextButton(
-                                onClick = { showEmptyTrashDialog = true },
+                                onClick = { activeDialog = TrashDialog.EmptyAll },
                                 enabled = canEmptyTrash,
                             ) {
                                 Text(
@@ -242,7 +233,7 @@ fun TrashContent(
                                     note = note,
                                     isProcessing = uiState.actionInProgressId == note.id,
                                     onRestore = { onRestoreNote(note.id, note.title) },
-                                    onDeletePermanently = { notePendingDelete = note },
+                                    onDeletePermanently = { activeDialog = TrashDialog.DeleteNote(note) },
                                 )
                             }
                         }
@@ -266,7 +257,7 @@ fun TrashContent(
                                     file = file,
                                     isProcessing = uiState.actionInProgressId == file.id,
                                     onRestore = { onRestoreFile(file.id, file.name) },
-                                    onDeletePermanently = { filePendingDelete = file },
+                                    onDeletePermanently = { activeDialog = TrashDialog.DeleteFile(file) },
                                 )
                             }
                         }
@@ -276,45 +267,55 @@ fun TrashContent(
         }
     }
 
-    notePendingDelete?.let { note ->
-        val title = note.title.trim().ifBlank { "Tanpa Judul" }
-        TrashConfirmDialog(
-            title = "Hapus permanen?",
-            message = "\"$title\" akan dihapus permanen.",
-            confirmLabel = "Hapus",
-            onDismiss = { notePendingDelete = null },
-            onConfirm = {
-                onDeleteNotePermanently(note.id, note.title)
-                notePendingDelete = null
-            },
-        )
-    }
-
-    filePendingDelete?.let { file ->
-        val name = file.name.trim().ifBlank { "Berkas" }
-        TrashConfirmDialog(
-            title = "Hapus permanen?",
-            message = "\"$name\" akan dihapus permanen dari Drive.",
-            confirmLabel = "Hapus",
-            onDismiss = { filePendingDelete = null },
-            onConfirm = {
-                onDeleteFilePermanently(file.id, file.name)
-                filePendingDelete = null
-            },
-        )
-    }
-
-    if (showEmptyTrashDialog) {
-        TrashConfirmDialog(
-            title = "Kosongkan Sampah?",
-            message = "Semua catatan dan berkas di Sampah akan dihapus permanen.",
-            confirmLabel = "Kosongkan",
-            onDismiss = { showEmptyTrashDialog = false },
-            onConfirm = {
-                onEmptyTrash()
-                showEmptyTrashDialog = false
-            },
-        )
+    when (val dialog = activeDialog) {
+        null -> Unit
+        is TrashDialog.DeleteNote -> {
+            val title =
+                dialog.note.title
+                    .trim()
+                    .ifBlank { "Tanpa Judul" }
+            OrganicConfirmDialog(
+                title = "Hapus permanen?",
+                message = "\"$title\" akan dihapus permanen.",
+                confirmLabel = "Hapus",
+                isDestructive = true,
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    onDeleteNotePermanently(dialog.note.id, dialog.note.title)
+                    activeDialog = null
+                },
+            )
+        }
+        is TrashDialog.DeleteFile -> {
+            val name =
+                dialog.file.name
+                    .trim()
+                    .ifBlank { "Berkas" }
+            OrganicConfirmDialog(
+                title = "Hapus permanen?",
+                message = "\"$name\" akan dihapus permanen dari Drive.",
+                confirmLabel = "Hapus",
+                isDestructive = true,
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    onDeleteFilePermanently(dialog.file.id, dialog.file.name)
+                    activeDialog = null
+                },
+            )
+        }
+        TrashDialog.EmptyAll -> {
+            OrganicConfirmDialog(
+                title = "Kosongkan Sampah?",
+                message = "Semua catatan dan berkas di Sampah akan dihapus permanen.",
+                confirmLabel = "Kosongkan",
+                isDestructive = true,
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    onEmptyTrash()
+                    activeDialog = null
+                },
+            )
+        }
     }
 }
 
@@ -482,7 +483,6 @@ private fun TrashedFileCard(
 ) {
     val colors = SpaceBridgeTheme.colors
     val shapes = SpaceBridgeTheme.shapes
-    val visualMeta = getFileVisualMeta(file.category, file.mimeType, colors)
     val deletedDate = formatDateTime(file.trashedAt ?: file.updatedAt)
 
     Surface(
@@ -499,21 +499,12 @@ private fun TrashedFileCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .size(42.dp)
-                            .clip(shapes.inner)
-                            .background(visualMeta.backgroundColor),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = visualMeta.icon,
-                        contentDescription = null,
-                        tint = visualMeta.iconColor,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
+                FileTypeIconBadge(
+                    category = file.category,
+                    mimeType = file.mimeType,
+                    size = 42.dp,
+                    iconSize = 21.dp,
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = file.name,
@@ -616,55 +607,6 @@ private fun TrashActionRow(
     }
 }
 
-@Composable
-private fun TrashConfirmDialog(
-    title: String,
-    message: String,
-    confirmLabel: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val colors = SpaceBridgeTheme.colors
-    val shapes = SpaceBridgeTheme.shapes
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        shape = shapes.dialog,
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.textPrimary,
-            )
-        },
-        text = {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textSecondary,
-            )
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                shape = CircleShape,
-                colors =
-                    ButtonDefaults.buttonColors(
-                        containerColor = colors.danger,
-                        contentColor = colors.textOnAccent,
-                    ),
-            ) {
-                Text(text = confirmLabel, style = MaterialTheme.typography.labelLarge)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Batal", color = colors.textSecondary)
-            }
-        },
-    )
-}
-
 @Preview(name = "Trash Mobile Dark", widthDp = 390, heightDp = 844, showBackground = true)
 @Composable
 private fun TrashMobileDarkPreview() {
@@ -684,8 +626,7 @@ private fun TrashMobileDarkPreview() {
 private fun sampleTrashState() =
     TrashUiState(
         selectedTab = TrashTab.NOTES,
-        isLoadingNotes = false,
-        isLoadingFiles = false,
+        isLoading = false,
         notesCount = 1,
         filesCount = 1,
         trashedNotes =

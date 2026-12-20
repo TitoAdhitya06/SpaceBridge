@@ -286,7 +286,7 @@ class DriveRepositoryImpl(
                 ""
             }
 
-        android.util.Log.e("DriveRepository", "HTTP error $code from Google Drive API")
+        android.util.Log.e("DriveRepository", "HTTP error $code from Google Drive API: $errorBody")
         return mapDriveHttpError(code = code, errorBody = errorBody, fallbackMessage = throwable.message(), cause = throwable)
     }
 

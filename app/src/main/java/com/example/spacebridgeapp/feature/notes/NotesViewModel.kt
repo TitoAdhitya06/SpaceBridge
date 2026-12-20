@@ -228,6 +228,24 @@ class NotesViewModel(
         }
     }
 
+    fun onNoteHiddenNotice(hadAttachments: Boolean = false) {
+        viewModelScope.launch {
+            val message =
+                if (hadAttachments) {
+                    "Catatan disembunyikan. Lampiran Drive tetap tampil di tab Berkas."
+                } else {
+                    "Catatan dipindahkan ke catatan tersembunyi."
+                }
+            _events.send(NotesEvent.ShowSnackbar(message))
+        }
+    }
+
+    fun onVaultNotice(message: String) {
+        viewModelScope.launch {
+            _events.send(NotesEvent.ShowSnackbar(message))
+        }
+    }
+
     fun onRestoreNote(noteId: String) {
         notesRepository.setStatus(listOf(noteId), NoteStatus.ACTIVE)
         viewModelScope.launch {

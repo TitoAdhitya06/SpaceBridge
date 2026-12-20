@@ -15,7 +15,9 @@ import com.example.spacebridgeapp.core.data.drive.DriveConsentCoordinator
 import com.example.spacebridgeapp.core.data.drive.DriveConsentOutcome
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
+import com.example.spacebridgeapp.core.data.vault.VaultRepository
 import com.example.spacebridgeapp.core.model.AppUser
+import com.example.spacebridgeapp.core.model.VaultLockType
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -70,9 +73,14 @@ data class SettingsUiState(
     val isDeletingAccount: Boolean = false,
     val deleteAccountError: String? = null,
     val themeOption: ThemeOption = ThemeOption.SYSTEM,
+    val vaultLockType: VaultLockType? = null,
+    val isResettingVault: Boolean = false,
     val appVersion: String = "v3.0 (Build 30)",
     val isSignedOut: Boolean = false,
-)
+) {
+    val isVaultConfigured: Boolean
+        get() = vaultLockType != null
+}
 
 class SettingsViewModel(
     private val authRepository: AuthRepository,
@@ -80,6 +88,7 @@ class SettingsViewModel(
     private val fileCacheManager: FileCacheManager,
     private val networkObserver: NetworkObserver,
     private val driveAuthManager: DriveAuthManager? = null,
+    private val vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
     private val _events = Channel<SettingsEvent>(Channel.BUFFERED)
     val events: Flow<SettingsEvent> = _events.receiveAsFlow()
@@ -92,6 +101,7 @@ class SettingsViewModel(
         val isCacheClearedSuccess: Boolean = false,
         val isDeletingAccount: Boolean = false,
         val deleteAccountError: String? = null,
+        val isResettingVault: Boolean = false,
         val isSignedOut: Boolean = false,
     )
 
@@ -118,18 +128,26 @@ class SettingsViewModel(
             PrefsState(wifiOnly, ThemeOption.fromModeValue(themeMode))
         }
 
+    private val vaultLockTypeFlow: Flow<VaultLockType?> =
+        vaultRepository?.observeVaultConfig()?.let { configFlow ->
+            combine(configFlow, flowOf(Unit)) { config, _ -> config?.lockType }
+        } ?: flowOf(null)
+
     val uiState: StateFlow<SettingsUiState> =
         combine(
             accountFlow,
             prefsFlow,
             networkObserver.isConnected,
             localState,
-        ) { account, prefs, isConnected, local ->
+            vaultLockTypeFlow,
+        ) { account, prefs, isConnected, local, vaultLockType ->
             SettingsUiState(
                 currentUser = account.user,
                 isDriveAuthorized = account.isDriveAuthorized,
                 isWifiOnlyUpload = prefs.wifiOnly,
                 themeOption = prefs.themeOption,
+                vaultLockType = vaultLockType,
+                isResettingVault = local.isResettingVault,
                 isConnected = isConnected,
                 cacheSizeBytes = local.cacheSizeBytes,
                 isClearingCache = local.isClearingCache,
@@ -229,6 +247,30 @@ class SettingsViewModel(
         localState.update { it.copy(deleteAccountError = null) }
     }
 
+    fun onVaultNotice(message: String) {
+        viewModelScope.launch {
+            _events.send(SettingsEvent.ShowSnackbar(message))
+        }
+    }
+
+    fun onResetVault() {
+        val repo = vaultRepository ?: return
+        if (localState.value.isResettingVault) return
+        viewModelScope.launch {
+            localState.update { it.copy(isResettingVault = true) }
+            try {
+                val result = repo.resetVault()
+                if (result.isSuccess) {
+                    _events.send(SettingsEvent.ShowSnackbar("Catatan tersembunyi telah diatur ulang."))
+                } else {
+                    _events.send(SettingsEvent.ShowSnackbar("Gagal mengatur ulang catatan tersembunyi."))
+                }
+            } finally {
+                localState.update { it.copy(isResettingVault = false) }
+            }
+        }
+    }
+
     fun connectDrive(activity: Activity? = null) {
         val manager = driveAuthManager ?: return
         viewModelScope.launch {
@@ -263,6 +305,7 @@ class SettingsViewModel(
             fileCacheManager: FileCacheManager,
             networkObserver: NetworkObserver,
             driveAuthManager: DriveAuthManager? = null,
+            vaultRepository: VaultRepository? = null,
         ): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
@@ -272,6 +315,7 @@ class SettingsViewModel(
                         fileCacheManager = fileCacheManager,
                         networkObserver = networkObserver,
                         driveAuthManager = driveAuthManager,
+                        vaultRepository = vaultRepository,
                     )
                 }
             }

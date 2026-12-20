@@ -8,7 +8,9 @@ import com.example.spacebridgeapp.core.data.drive.DriveQuotaExceededException
 import com.example.spacebridgeapp.core.data.drive.DriveRateLimitException
 import com.example.spacebridgeapp.core.data.drive.DriveRepositoryImpl
 import com.example.spacebridgeapp.core.data.drive.DriveServerException
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -32,6 +34,8 @@ sealed interface UploadChunkResult {
 
     data object NeedsConsent : UploadChunkResult
 
+    data object SessionExpired : UploadChunkResult
+
     data object Retryable : UploadChunkResult
 
     data object FatalError : UploadChunkResult
@@ -46,6 +50,8 @@ sealed interface PositionQueryResult {
         val driveFileId: String,
         val webViewLink: String,
     ) : PositionQueryResult
+
+    data object NeedsConsent : PositionQueryResult
 
     data object Expired : PositionQueryResult
 
@@ -77,11 +83,16 @@ class DriveResumableUploader(
                         val (driveId, link) = parseDriveCompletionJson(response.body?.string().orEmpty())
                         PositionQueryResult.Completed(driveId, link)
                     }
+                    401 -> PositionQueryResult.NeedsConsent
                     404, 410 -> PositionQueryResult.Expired
-                    else -> PositionQueryResult.Retryable
+                    else -> {
+                        android.util.Log.w("DriveResumableUploader", "queryCurrentPosition unexpected HTTP ${response.code}")
+                        PositionQueryResult.Retryable
+                    }
                 }
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            android.util.Log.w("DriveResumableUploader", "queryCurrentPosition IO error", e)
             PositionQueryResult.Retryable
         }
     }
@@ -90,7 +101,7 @@ class DriveResumableUploader(
         sessionUrl: String,
         mimeType: String,
     ): UploadChunkResult {
-        val emptyBody = ByteArray(0).toRequestBody(mimeType.toMediaType())
+        val emptyBody = ByteArray(0).toRequestBody(safeMediaType(mimeType))
         val request =
             Request
                 .Builder()
@@ -118,7 +129,7 @@ class DriveResumableUploader(
 
         val body =
             object : RequestBody() {
-                override fun contentType() = mimeType.toMediaType()
+                override fun contentType() = safeMediaType(mimeType)
 
                 override fun contentLength(): Long = contentLength
 
@@ -192,8 +203,13 @@ class DriveResumableUploader(
                         val (driveId, link) = parseDriveCompletionJson(response.body?.string().orEmpty())
                         UploadChunkResult.Success(driveId, link)
                     }
+                    404, 410 -> {
+                        android.util.Log.w("DriveResumableUploader", "Upload session expired with HTTP ${response.code}")
+                        UploadChunkResult.SessionExpired
+                    }
                     else -> {
                         val errorBody = response.body?.string().orEmpty()
+                        android.util.Log.e("DriveResumableUploader", "Upload PUT failed HTTP ${response.code}: $errorBody")
                         when (DriveRepositoryImpl.mapDriveHttpError(response.code, errorBody)) {
                             is DriveNeedsConsentException -> UploadChunkResult.NeedsConsent
                             is DriveQuotaExceededException -> UploadChunkResult.QuotaExceeded
@@ -204,7 +220,8 @@ class DriveResumableUploader(
                     }
                 }
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            android.util.Log.w("DriveResumableUploader", "Upload PUT IO error", e)
             UploadChunkResult.Retryable
         }
 
@@ -212,6 +229,9 @@ class DriveResumableUploader(
         const val STREAM_BUFFER_SIZE = 64 * 1024
         const val SKIP_BUFFER_SIZE = 32 * 1024
         const val PROGRESS_THROTTLE_MS = 120L
+        private val DEFAULT_MEDIA_TYPE: MediaType = "application/octet-stream".toMediaType()
+
+        fun safeMediaType(mimeType: String): MediaType = mimeType.toMediaTypeOrNull() ?: DEFAULT_MEDIA_TYPE
 
         fun parseDriveCompletionJson(bodyStr: String): Pair<String, String> {
             if (bodyStr.isBlank()) return "" to ""

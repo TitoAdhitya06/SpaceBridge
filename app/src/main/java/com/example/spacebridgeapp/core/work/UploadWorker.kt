@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.example.spacebridgeapp.core.data.drive.DriveApiDisabledException
+import com.example.spacebridgeapp.core.data.drive.DriveFileNotFoundException
 import com.example.spacebridgeapp.core.data.drive.DriveNeedsConsentException
 import com.example.spacebridgeapp.core.data.drive.DriveQuotaExceededException
 import com.example.spacebridgeapp.core.data.drive.DriveRepository
@@ -80,6 +81,8 @@ class UploadWorker(
                             webViewLink = posResult.webViewLink,
                             notificationId = notificationId,
                         )
+                    is PositionQueryResult.NeedsConsent ->
+                        return@withContext failUpload(userId, fileId, "Izin Google Drive dibutuhkan", notificationId)
                     is PositionQueryResult.Expired -> {
                         sessionStore.clearSessionUrl(fileId)
                         session =
@@ -160,6 +163,10 @@ class UploadWorker(
                         return@withContext failUpload(userId, fileId, "Penyimpanan Google Drive penuh", notificationId)
                     is UploadChunkResult.NeedsConsent ->
                         return@withContext failUpload(userId, fileId, "Izin Google Drive dibutuhkan", notificationId)
+                    is UploadChunkResult.SessionExpired -> {
+                        sessionStore.clearSessionUrl(fileId)
+                        return@withContext retryOrFail(userId, fileId, "Sesi unggahan kedaluwarsa", notificationId)
+                    }
                     is UploadChunkResult.FatalError ->
                         return@withContext failUpload(userId, fileId, "Gagal mengunggah berkas ke Google Drive", notificationId)
                     is UploadChunkResult.Retryable -> {
@@ -184,6 +191,8 @@ class UploadWorker(
                                     return@withContext retryOrFail(userId, fileId, "Unggahan terputus", notificationId)
                                 }
                             }
+                            is PositionQueryResult.NeedsConsent ->
+                                return@withContext failUpload(userId, fileId, "Izin Google Drive dibutuhkan", notificationId)
                             is PositionQueryResult.Expired -> {
                                 sessionStore.clearSessionUrl(fileId)
                                 return@withContext retryOrFail(userId, fileId, "Sesi unggahan kedaluwarsa", notificationId)
@@ -210,6 +219,10 @@ class UploadWorker(
                 completeUpload(userId, fileId, fileName, result.driveFileId, result.webViewLink, notificationId)
             is UploadChunkResult.QuotaExceeded -> failUpload(userId, fileId, "Penyimpanan Google Drive penuh", notificationId)
             is UploadChunkResult.NeedsConsent -> failUpload(userId, fileId, "Izin Google Drive dibutuhkan", notificationId)
+            is UploadChunkResult.SessionExpired -> {
+                sessionStore.clearSessionUrl(fileId)
+                retryOrFail(userId, fileId, "Sesi unggahan kedaluwarsa", notificationId)
+            }
             is UploadChunkResult.Retryable -> retryOrFail(userId, fileId, "Gangguan jaringan saat mengunggah", notificationId)
             is UploadChunkResult.Incomplete, is UploadChunkResult.FatalError ->
                 failUpload(userId, fileId, "Gagal mengunggah berkas ke Google Drive", notificationId)
@@ -270,10 +283,12 @@ class UploadWorker(
         val rootFolderResult = driveRepository.getOrCreateRootFolder()
         val rootFolderId = rootFolderResult.getOrNull()
         if (rootFolderId.isNullOrBlank()) {
-            return mapSessionInitError(rootFolderResult.exceptionOrNull())
+            val ex = rootFolderResult.exceptionOrNull()
+            android.util.Log.e("UploadWorker", "getOrCreateRootFolder failed for $fileId", ex)
+            return mapSessionInitError(ex)
         }
 
-        val sessionResult =
+        var sessionResult =
             driveRepository.createResumableUploadSession(
                 name = fileName,
                 mimeType = mimeType,
@@ -281,12 +296,33 @@ class UploadWorker(
                 folderId = rootFolderId,
                 fileId = fileId,
             )
+        if (sessionResult.exceptionOrNull() is DriveFileNotFoundException) {
+            android.util.Log.w("UploadWorker", "Cached root folder $rootFolderId not found, refreshing folder")
+            driveRepository.clearCachedFolder()
+            val refreshedFolder = driveRepository.getOrCreateRootFolder()
+            val refreshedFolderId = refreshedFolder.getOrNull()
+            if (refreshedFolderId.isNullOrBlank()) {
+                val ex = refreshedFolder.exceptionOrNull()
+                android.util.Log.e("UploadWorker", "Re-resolving root folder failed for $fileId", ex)
+                return mapSessionInitError(ex)
+            }
+            sessionResult =
+                driveRepository.createResumableUploadSession(
+                    name = fileName,
+                    mimeType = mimeType,
+                    totalBytes = totalBytes,
+                    folderId = refreshedFolderId,
+                    fileId = fileId,
+                )
+        }
         val sessionUrl = sessionResult.getOrNull()
         return if (!sessionUrl.isNullOrBlank()) {
             sessionStore.saveSessionUrl(fileId, sessionUrl)
             SessionInitResult.Success(sessionUrl, isResumed = false)
         } else {
-            mapSessionInitError(sessionResult.exceptionOrNull())
+            val ex = sessionResult.exceptionOrNull()
+            android.util.Log.e("UploadWorker", "createResumableUploadSession failed for $fileId", ex)
+            mapSessionInitError(ex)
         }
     }
 

@@ -1,5 +1,11 @@
 package com.example.spacebridgeapp.feature.editor
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -45,6 +51,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +93,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.core.model.NoteType
 import com.example.spacebridgeapp.core.util.formatRelativeDateTime
 import com.example.spacebridgeapp.feature.editor.components.ChecklistSection
+import com.example.spacebridgeapp.feature.vault.components.SecureScreenEffect
+import com.example.spacebridgeapp.ui.components.OrganicConfirmDialog
 import com.example.spacebridgeapp.ui.components.OrganicLoadingState
 import com.example.spacebridgeapp.ui.components.OrganicOfflineBanner
 import com.example.spacebridgeapp.ui.components.SpaceBridgeWidthClass
@@ -99,11 +109,15 @@ fun EditorScreen(
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
     onNoteTrashed: ((String) -> Unit)? = null,
+    onRequestHideNote: ((String) -> Unit)? = null,
+    onHiddenNoteAction: ((String) -> Unit)? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    SecureScreenEffect(enabled = uiState.isHidden)
 
     val handleExit = {
         viewModel.flushAndCleanup()
@@ -132,6 +146,26 @@ fun EditorScreen(
                     } else {
                         onNavigateBack()
                     }
+                }
+
+                EditorEvent.NoteDeletedPermanently -> {
+                    if (onHiddenNoteAction != null) {
+                        onHiddenNoteAction("Catatan dihapus secara permanen.")
+                    } else {
+                        onNavigateBack()
+                    }
+                }
+
+                EditorEvent.NoteUnhidden -> {
+                    if (onHiddenNoteAction != null) {
+                        onHiddenNoteAction("Catatan dipindahkan kembali ke daftar utama.")
+                    } else {
+                        onNavigateBack()
+                    }
+                }
+
+                is EditorEvent.RequestHideNote -> {
+                    onRequestHideNote?.invoke(event.noteId)
                 }
             }
         }
@@ -162,10 +196,29 @@ fun EditorScreen(
                         }
                     }
                 }
-            clipboardManager.setText(AnnotatedString(fullContent))
+            if (uiState.isHidden) {
+                val systemClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clip = ClipData.newPlainText("Catatan Tersembunyi", fullContent)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras =
+                        PersistableBundle().apply {
+                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                        }
+                }
+                systemClipboard?.setPrimaryClip(clip)
+            } else {
+                clipboardManager.setText(AnnotatedString(fullContent))
+            }
             Toast.makeText(context, "Disalin", Toast.LENGTH_SHORT).show()
         },
         onMoveToTrash = viewModel::onMoveToTrash,
+        onHideOrUnhideNote = {
+            if (uiState.isHidden) {
+                viewModel.onUnhideNote()
+            } else {
+                viewModel.onRequestHideNote()
+            }
+        },
         modifier = modifier,
     )
 }
@@ -188,6 +241,7 @@ fun EditorContent(
     onCopyNote: () -> Unit,
     onMoveToTrash: () -> Unit,
     modifier: Modifier = Modifier,
+    onHideOrUnhideNote: (() -> Unit)? = null,
 ) {
     val colors = SpaceBridgeTheme.colors
     val shapes = SpaceBridgeTheme.shapes
@@ -196,6 +250,7 @@ fun EditorContent(
 
     var showMenu by remember { mutableStateOf(false) }
     var showLabelSheet by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         modifier =
@@ -208,6 +263,8 @@ fun EditorContent(
             EditorTopBar(
                 saveStatus = uiState.saveStatus,
                 isPinned = uiState.pinned,
+                isHidden = uiState.isHidden,
+                canHideNote = !uiState.isBlank,
                 onBackClick = onBackClick,
                 onTogglePin = onTogglePin,
                 onMenuClick = { showMenu = true },
@@ -217,7 +274,14 @@ fun EditorContent(
                 onConvertType = onConvertType,
                 onOpenLabels = { showLabelSheet = true },
                 onCopyNote = onCopyNote,
-                onMoveToTrash = onMoveToTrash,
+                onHideOrUnhideNote = onHideOrUnhideNote,
+                onMoveToTrash = {
+                    if (uiState.isHidden) {
+                        showDeleteConfirm = true
+                    } else {
+                        onMoveToTrash()
+                    }
+                },
             )
         },
         bottomBar = {
@@ -290,7 +354,7 @@ fun EditorContent(
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
 
-                        uiState.labelIds.forEach { label ->
+                        if (uiState.isHidden) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -300,48 +364,72 @@ fun EditorContent(
                                         .background(colors.primaryContainer)
                                         .padding(horizontal = 10.dp, vertical = 4.dp),
                             ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = colors.onPrimaryContainer,
+                                    modifier = Modifier.size(12.dp),
+                                )
                                 Text(
-                                    text = label,
+                                    text = "Tersembunyi",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onPrimaryContainer,
                                 )
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Hapus $label",
-                                    tint = colors.onPrimaryContainer,
+                            }
+                        } else {
+                            uiState.labelIds.forEach { label ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     modifier =
                                         Modifier
-                                            .size(12.dp)
-                                            .clickable { onRemoveLabel(label) },
+                                            .clip(CircleShape)
+                                            .background(colors.primaryContainer)
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onPrimaryContainer,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Hapus $label",
+                                        tint = colors.onPrimaryContainer,
+                                        modifier =
+                                            Modifier
+                                                .size(12.dp)
+                                                .clickable { onRemoveLabel(label) },
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier =
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(colors.surfaceMuted)
+                                        .clickable { showLabelSheet = true }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Label",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary,
                                 )
                             }
                         }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier =
-                                Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.surfaceMuted)
-                                    .clickable { showLabelSheet = true }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                tint = colors.textSecondary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Label",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textSecondary,
-                            )
-                        }
                     }
 
-                    if (uiState.attachmentIds.isNotEmpty()) {
+                    if (!uiState.isHidden && uiState.attachmentIds.isNotEmpty()) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = shapes.inner,
@@ -534,12 +622,28 @@ fun EditorContent(
             }
         }
     }
+    if (showDeleteConfirm) {
+        OrganicConfirmDialog(
+            title = "Hapus catatan secara permanen?",
+            message = "Catatan tersembunyi ini akan dihapus permanen dan tidak dapat dipulihkan.",
+            confirmLabel = "Hapus Permanen",
+            dismissLabel = "Batal",
+            isDestructive = true,
+            onConfirm = {
+                showDeleteConfirm = false
+                onMoveToTrash()
+            },
+            onDismiss = { showDeleteConfirm = false },
+        )
+    }
 }
 
 @Composable
 private fun EditorTopBar(
     saveStatus: EditorSaveStatus,
     isPinned: Boolean,
+    isHidden: Boolean,
+    canHideNote: Boolean,
     onBackClick: () -> Unit,
     onTogglePin: () -> Unit,
     onMenuClick: () -> Unit,
@@ -549,6 +653,7 @@ private fun EditorTopBar(
     onConvertType: () -> Unit,
     onOpenLabels: () -> Unit,
     onCopyNote: () -> Unit,
+    onHideOrUnhideNote: (() -> Unit)?,
     onMoveToTrash: () -> Unit,
 ) {
     val colors = SpaceBridgeTheme.colors
@@ -632,20 +737,43 @@ private fun EditorTopBar(
                             onConvertType()
                         },
                     )
-                    DropdownMenuItem(
-                        text = { Text("Kelola Label", color = colors.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Label,
-                                contentDescription = null,
-                                tint = colors.textSecondary,
-                            )
-                        },
-                        onClick = {
-                            onDismissMenu()
-                            onOpenLabels()
-                        },
-                    )
+                    if (!isHidden) {
+                        DropdownMenuItem(
+                            text = { Text("Kelola Label", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Label,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                )
+                            },
+                            onClick = {
+                                onDismissMenu()
+                                onOpenLabels()
+                            },
+                        )
+                    }
+                    if (onHideOrUnhideNote != null && (isHidden || canHideNote)) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (isHidden) "Tampilkan kembali" else "Sembunyikan",
+                                    color = colors.textPrimary,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isHidden) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                                    contentDescription = null,
+                                    tint = colors.textSecondary,
+                                )
+                            },
+                            onClick = {
+                                onDismissMenu()
+                                onHideOrUnhideNote()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Salin", color = colors.textPrimary) },
                         leadingIcon = {
@@ -662,7 +790,12 @@ private fun EditorTopBar(
                     )
                     HorizontalDivider(thickness = 0.5.dp, color = colors.border)
                     DropdownMenuItem(
-                        text = { Text("Pindahkan ke Sampah", color = colors.danger) },
+                        text = {
+                            Text(
+                                text = if (isHidden) "Hapus permanen" else "Pindahkan ke Sampah",
+                                color = colors.danger,
+                            )
+                        },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -791,28 +924,30 @@ private fun EditorBottomToolbar(
                         )
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier =
-                            Modifier
-                                .heightIn(min = 36.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceMuted)
-                                .clickable(onClick = onOpenLabels)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Label,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "Label",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textSecondary,
-                        )
+                    if (!uiState.isHidden) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier =
+                                Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceMuted)
+                                    .clickable(onClick = onOpenLabels)
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Label,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Label",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.textSecondary,
+                            )
+                        }
                     }
                 }
 

@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -60,6 +61,10 @@ fun ModernNoteCard(
     onPinClick: () -> Unit,
     modifier: Modifier = Modifier,
     onDeleteClick: (() -> Unit)? = null,
+    deleteActionLabel: String = "Hapus",
+    secondaryActionLabel: String? = null,
+    secondaryActionIcon: ImageVector? = null,
+    onSecondaryActionClick: (() -> Unit)? = null,
 ) {
     val colors = SpaceBridgeTheme.colors
     val shapes = SpaceBridgeTheme.shapes
@@ -164,9 +169,33 @@ fun ModernNoteCard(
                                     onPinClick()
                                 },
                             )
+                            if (secondaryActionLabel != null && onSecondaryActionClick != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = secondaryActionLabel,
+                                            color = colors.textPrimary,
+                                        )
+                                    },
+                                    leadingIcon =
+                                        secondaryActionIcon?.let { icon ->
+                                            {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                )
+                                            }
+                                        },
+                                    onClick = {
+                                        showMenu = false
+                                        onSecondaryActionClick()
+                                    },
+                                )
+                            }
                             if (onDeleteClick != null) {
                                 DropdownMenuItem(
-                                    text = { Text("Hapus", color = colors.danger) },
+                                    text = { Text(deleteActionLabel, color = colors.danger) },
                                     leadingIcon = {
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,

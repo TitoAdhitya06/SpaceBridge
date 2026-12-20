@@ -52,6 +52,7 @@ class AuthRepositoryImpl(
     private val fileCacheManager: FileCacheManager? = null,
     private val uploadSessionStore: UploadSessionStore? = null,
     private val onClearLocalFileData: (() -> Unit)? = null,
+    private val onClearVaultSession: (() -> Unit)? = null,
 ) : AuthRepository {
     private val _currentUser = MutableStateFlow<AppUser?>(auth.currentUser?.toAppUser())
     override val currentUser: StateFlow<AppUser?> = _currentUser.asStateFlow()
@@ -182,6 +183,7 @@ class AuthRepositoryImpl(
             runSafeCleanup { WorkManager.getInstance(context).cancelAllWork().await() }
             runSafeCleanup { uploadSessionStore?.clearAll() }
             runSafeCleanup { onClearLocalFileData?.invoke() }
+            runSafeCleanup { onClearVaultSession?.invoke() }
             runSafeCleanup { driveRepositoryProvider?.invoke()?.clearCachedFolder() }
             runSafeCleanup { driveAuthManagerProvider?.invoke()?.revoke() }
 
@@ -230,7 +232,7 @@ class AuthRepositoryImpl(
 
                 val userDoc = currentFirestore.collection("users").document(uid)
                 coroutineScope {
-                    listOf("notes", "files", "labels")
+                    listOf("notes", "files", "labels", "hiddenNotes", "vault")
                         .map { collectionName ->
                             async {
                                 val snapshot = userDoc.collection(collectionName).get().await()

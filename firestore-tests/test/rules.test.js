@@ -410,4 +410,60 @@ describe("Firestore Security Rules - SpaceBridge v3", function () {
       );
     });
   });
+
+  describe("7. Validasi Brankas (vault) dan Catatan Tersembunyi (hiddenNotes)", () => {
+    const validVaultConfig = () => ({
+      lockType: "pin",
+      kdfSalt: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+      kdfIterations: 210000,
+      wrappedDek: "d3JhcHBlZC1kZWstZGF0YS1leGFtcGxlLTEyMzQ1Njc4OTAxMjM0NTY=",
+      wrappedDekIv: "MTIzNDU2Nzg5MDEy",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      schemaVersion: 1,
+    });
+
+    const validHiddenNote = () => ({
+      ciphertext: "ZW5jcnlwdGVkLW5vdGUtcGF5bG9hZC1leGFtcGxlLTEyMzQ1Njc4OTA=",
+      iv: "MTIzNDU2Nzg5MDEy",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      schemaVersion: 1,
+    });
+
+    it("Pemilik dapat membuat konfigurasi brankas dan catatan tersembunyi terenkripsi", async () => {
+      const aliceDb = testEnv.authenticatedContext("alice").firestore();
+      await assertSucceeds(setDoc(doc(aliceDb, "users/alice/vault/config"), validVaultConfig()));
+      await assertSucceeds(setDoc(doc(aliceDb, "users/alice/hiddenNotes/h-1"), validHiddenNote()));
+    });
+
+    it("Pengguna lain tidak dapat membaca atau menulis brankas maupun catatan tersembunyi", async () => {
+      const bobDb = testEnv.authenticatedContext("bob").firestore();
+      await assertFails(getDoc(doc(bobDb, "users/alice/vault/config")));
+      await assertFails(setDoc(doc(bobDb, "users/alice/vault/config"), validVaultConfig()));
+      await assertFails(getDoc(doc(bobDb, "users/alice/hiddenNotes/h-1")));
+      await assertFails(setDoc(doc(bobDb, "users/alice/hiddenNotes/h-1"), validHiddenNote()));
+    });
+
+    it("Konfigurasi brankas dengan docId selain 'config' atau iterasi KDF terlalu rendah ditolak", async () => {
+      const aliceDb = testEnv.authenticatedContext("alice").firestore();
+      await assertFails(setDoc(doc(aliceDb, "users/alice/vault/other"), validVaultConfig()));
+      await assertFails(
+        setDoc(doc(aliceDb, "users/alice/vault/config"), {
+          ...validVaultConfig(),
+          kdfIterations: 1000,
+        })
+      );
+    });
+
+    it("Catatan tersembunyi dengan field plaintext tambahan ditolak", async () => {
+      const aliceDb = testEnv.authenticatedContext("alice").firestore();
+      await assertFails(
+        setDoc(doc(aliceDb, "users/alice/hiddenNotes/h-bad"), {
+          ...validHiddenNote(),
+          title: "Judul polos",
+        })
+      );
+    });
+  });
 });

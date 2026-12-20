@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.data.notes.NoteChanges
 import com.example.spacebridgeapp.core.data.notes.NotesRepository
+import com.example.spacebridgeapp.core.data.vault.VaultRepository
 import com.example.spacebridgeapp.core.model.ChecklistItem
 import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteStatus
@@ -46,6 +47,7 @@ data class EditorUiState(
     val updatedAt: Instant? = null,
     val isOnline: Boolean = true,
     val isLoaded: Boolean = false,
+    val isHidden: Boolean = false,
     val focusedItemId: String? = null,
 ) {
     val wordCount: Int
@@ -62,6 +64,14 @@ sealed interface EditorEvent {
     data class NoteTrashed(
         val noteId: String,
     ) : EditorEvent
+
+    data object NoteDeletedPermanently : EditorEvent
+
+    data object NoteUnhidden : EditorEvent
+
+    data class RequestHideNote(
+        val noteId: String,
+    ) : EditorEvent
 }
 
 class EditorViewModel(
@@ -69,9 +79,16 @@ class EditorViewModel(
     private val networkObserver: NetworkObserver,
     initialNoteId: String?,
     initialTypeStr: String?,
+    private val isHidden: Boolean = false,
+    private val vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
     private val isNew = initialNoteId == null
-    private val effectiveNoteId = initialNoteId ?: notesRepository.newId()
+    private val effectiveNoteId =
+        initialNoteId ?: if (isHidden) {
+            vaultRepository?.newHiddenNoteId() ?: notesRepository.newId()
+        } else {
+            notesRepository.newId()
+        }
     private val resolvedInitialType =
         if (initialTypeStr.equals("checklist", ignoreCase = true)) {
             NoteType.CHECKLIST
@@ -87,6 +104,7 @@ class EditorViewModel(
                 isNewNote = isNew,
                 hasCreatedDocumentInFirestore = !isNew,
                 isLoaded = isNew,
+                isHidden = isHidden,
                 items =
                     if (isNew && resolvedInitialType == NoteType.CHECKLIST) {
                         listOf(ChecklistItem(id = UUID.randomUUID().toString(), text = ""))
@@ -127,7 +145,13 @@ class EditorViewModel(
 
         if (!isNew) {
             viewModelScope.launch {
-                notesRepository.observeNote(effectiveNoteId).collect { note ->
+                val noteFlow =
+                    if (isHidden) {
+                        vaultRepository?.observeHiddenNote(effectiveNoteId)
+                    } else {
+                        notesRepository.observeNote(effectiveNoteId)
+                    }
+                noteFlow?.collect { note ->
                     if (note != null) {
                         _uiState.update { current ->
                             if (!current.isLoaded) {
@@ -317,11 +341,63 @@ class EditorViewModel(
         isTrashed = true
         val currentState = _uiState.value
         val noteId = currentState.noteId
+        if (isHidden) {
+            if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
+                viewModelScope.launch {
+                    vaultRepository?.deleteHiddenNotePermanently(noteId)
+                }
+            }
+            viewModelScope.launch {
+                _events.send(EditorEvent.NoteDeletedPermanently)
+            }
+            return
+        }
         if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
             notesRepository.setStatus(listOf(noteId), NoteStatus.TRASHED)
         }
         viewModelScope.launch {
             _events.send(EditorEvent.NoteTrashed(noteId))
+        }
+    }
+
+    fun onRequestHideNote() {
+        if (isHidden) return
+        val currentState = _uiState.value
+        if (currentState.isBlank) return
+        autosaveJob?.cancel()
+        if (hasPendingChanges || (currentState.isNewNote && !currentState.hasCreatedDocumentInFirestore)) {
+            saveChanges()
+        }
+        viewModelScope.launch {
+            _events.send(EditorEvent.RequestHideNote(currentState.noteId))
+        }
+    }
+
+    fun onUnhideNote() {
+        if (!isHidden) return
+        autosaveJob?.cancel()
+        hasPendingChanges = false
+        isTrashed = true
+        val currentState = _uiState.value
+        val note =
+            Note(
+                id = currentState.noteId,
+                type = currentState.type,
+                title = currentState.title,
+                body = if (currentState.type == NoteType.TEXT) currentState.body else "",
+                items = if (currentState.type == NoteType.CHECKLIST) currentState.items else emptyList(),
+                pinned = currentState.pinned,
+                labelIds = emptyList(),
+                attachmentIds = emptyList(),
+                status = NoteStatus.ACTIVE,
+            )
+        viewModelScope.launch {
+            if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
+                vaultRepository?.unhideNoteToMain(note)
+            } else if (!currentState.isBlank) {
+                notesRepository.create(note)
+            }
+            _events.send(EditorEvent.NoteUnhidden)
         }
     }
 
@@ -346,7 +422,13 @@ class EditorViewModel(
         val currentState = _uiState.value
         if (currentState.isBlank) {
             if (currentState.hasCreatedDocumentInFirestore || !currentState.isNewNote) {
-                notesRepository.deletePermanently(listOf(currentState.noteId))
+                if (isHidden) {
+                    viewModelScope.launch {
+                        vaultRepository?.deleteHiddenNotePermanently(currentState.noteId)
+                    }
+                } else {
+                    notesRepository.deletePermanently(listOf(currentState.noteId))
+                }
                 _uiState.update { it.copy(hasCreatedDocumentInFirestore = false) }
             }
             hasPendingChanges = false
@@ -368,6 +450,40 @@ class EditorViewModel(
 
     private fun saveChanges() {
         val currentState = _uiState.value
+        if (isHidden) {
+            val isNewDoc = currentState.isNewNote && !currentState.hasCreatedDocumentInFirestore
+            if (isNewDoc && currentState.isBlank) {
+                hasPendingChanges = false
+                return
+            }
+            val noteToSave =
+                Note(
+                    id = currentState.noteId,
+                    type = currentState.type,
+                    title = currentState.title,
+                    body = if (currentState.type == NoteType.TEXT) currentState.body else "",
+                    items = if (currentState.type == NoteType.CHECKLIST) currentState.items else emptyList(),
+                    pinned = currentState.pinned,
+                    labelIds = emptyList(),
+                    attachmentIds = emptyList(),
+                    status = NoteStatus.ACTIVE,
+                )
+            hasPendingChanges = false
+            if (isNewDoc) {
+                _uiState.update { it.copy(hasCreatedDocumentInFirestore = true) }
+            }
+            viewModelScope.launch {
+                val result = vaultRepository?.saveHiddenNote(note = noteToSave, isNew = isNewDoc)
+                if (result?.isSuccess == true) {
+                    _uiState.update {
+                        it.copy(
+                            saveStatus = if (it.isOnline) EditorSaveStatus.SAVED_CLOUD else EditorSaveStatus.SAVED_LOCAL,
+                        )
+                    }
+                }
+            }
+            return
+        }
         if (currentState.isNewNote && !currentState.hasCreatedDocumentInFirestore) {
             if (currentState.isBlank) {
                 hasPendingChanges = false
@@ -425,6 +541,8 @@ class EditorViewModel(
             networkObserver: NetworkObserver,
             noteId: String?,
             initialType: String?,
+            isHidden: Boolean = false,
+            vaultRepository: VaultRepository? = null,
         ): ViewModelProvider.Factory =
             viewModelFactory {
                 initializer {
@@ -433,6 +551,8 @@ class EditorViewModel(
                         networkObserver = networkObserver,
                         initialNoteId = noteId,
                         initialTypeStr = initialType,
+                        isHidden = isHidden,
+                        vaultRepository = vaultRepository,
                     )
                 }
             }

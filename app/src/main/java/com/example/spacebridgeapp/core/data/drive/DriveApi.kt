@@ -93,7 +93,7 @@ interface DriveApi {
         @Query("fields") fields: String? = "id,name,mimeType,size,md5Checksum,webViewLink,trashed,appProperties",
     ): DriveFileItem
 
-    @POST("upload/drive/v3/files?uploadType=resumable")
+    @POST("upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink")
     suspend fun initiateResumableUpload(
         @Header("Authorization") auth: String,
         @Header("X-Upload-Content-Type") uploadContentType: String,

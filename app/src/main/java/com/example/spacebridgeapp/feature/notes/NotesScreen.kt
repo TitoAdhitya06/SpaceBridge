@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -77,6 +78,7 @@ import com.example.spacebridgeapp.core.model.ChecklistItem
 import com.example.spacebridgeapp.core.model.Note
 import com.example.spacebridgeapp.core.model.NoteType
 import com.example.spacebridgeapp.feature.notes.components.ModernNoteCard
+import com.example.spacebridgeapp.feature.vault.components.VaultPullToOpenContainer
 import com.example.spacebridgeapp.ui.components.LocalShellBottomPadding
 import com.example.spacebridgeapp.ui.components.OrganicEmptyState
 import com.example.spacebridgeapp.ui.components.OrganicLoadingState
@@ -107,6 +109,8 @@ fun NotesScreen(
     onNoteClick: (String) -> Unit,
     onCreateNote: () -> Unit = { onNoteClick("") },
     onCreateChecklist: () -> Unit = onCreateNote,
+    onOpenVault: () -> Unit = {},
+    onHideNote: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -149,6 +153,8 @@ fun NotesScreen(
         onToggleLayout = viewModel::onToggleLayout,
         onTogglePin = viewModel::onTogglePin,
         onDeleteNote = viewModel::onDeleteNote,
+        onOpenVault = onOpenVault,
+        onHideNote = onHideNote,
         modifier = modifier,
     )
 }
@@ -165,6 +171,8 @@ fun NotesContent(
     onTogglePin: (String, Boolean) -> Unit,
     onDeleteNote: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenVault: () -> Unit = {},
+    onHideNote: (String) -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val colors = SpaceBridgeTheme.colors
@@ -204,100 +212,116 @@ fun NotesContent(
                         .statusBarsPadding(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                LazyVerticalStaggeredGrid(
-                    columns = activeColumns,
-                    verticalItemSpacing = 12.dp,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding =
-                        PaddingValues(
-                            start = horizontalPadding,
-                            end = horizontalPadding,
-                            top = 12.dp,
-                            bottom = contentBottomPadding,
-                        ),
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .widthIn(max = if (uiState.isGridLayout) Dp.Unspecified else 780.dp),
-                    overscrollEffect = null,
+                VaultPullToOpenContainer(
+                    onTriggerOpenVault = onOpenVault,
+                    enabled = !isFabMenuOpen,
                 ) {
-                    item(key = "notes_top_header", span = StaggeredGridItemSpan.FullLine) {
-                        NotesWorkspaceHeader(
-                            uiState = uiState,
-                            isCompact = isCompact,
-                            isSearchExpanded = isSearchExpanded || uiState.searchQuery.isNotEmpty(),
-                            onToggleSearch = {
-                                if (isSearchExpanded && uiState.searchQuery.isNotEmpty()) {
-                                    onSearchQueryChange("")
-                                }
-                                isSearchExpanded = !isSearchExpanded
-                            },
-                            onSearchQueryChange = onSearchQueryChange,
-                            onFilterSelected = onFilterSelected,
-                            onToggleLayout = onToggleLayout,
-                            onCreateNote = onCreateNote,
-                            onCreateChecklist = onCreateChecklist,
-                        )
-                    }
-
-                    when {
-                        uiState.isLoading && uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
-                            item(key = "notes_loading", span = StaggeredGridItemSpan.FullLine) {
-                                OrganicLoadingState(label = "Memuat catatan...")
-                            }
-                        }
-
-                        uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
-                            item(key = "notes_empty", span = StaggeredGridItemSpan.FullLine) {
-                                NotesEmptyBlock(
-                                    hasFilterOrSearch =
-                                        uiState.searchQuery.isNotBlank() || uiState.selectedFilter != NoteFilter.All,
-                                    searchQuery = uiState.searchQuery,
-                                    onResetFilter = {
-                                        onSearchQueryChange("")
-                                        onFilterSelected(NoteFilter.All)
-                                        isSearchExpanded = false
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        LazyVerticalStaggeredGrid(
+                            columns = activeColumns,
+                            verticalItemSpacing = 12.dp,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding =
+                                PaddingValues(
+                                    start = horizontalPadding,
+                                    end = horizontalPadding,
+                                    top = 12.dp,
+                                    bottom = contentBottomPadding,
+                                ),
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = if (uiState.isGridLayout) Dp.Unspecified else 780.dp),
+                            overscrollEffect = null,
+                        ) {
+                            item(key = "notes_top_header", span = StaggeredGridItemSpan.FullLine) {
+                                NotesWorkspaceHeader(
+                                    uiState = uiState,
+                                    isCompact = isCompact,
+                                    isSearchExpanded = isSearchExpanded || uiState.searchQuery.isNotEmpty(),
+                                    onToggleSearch = {
+                                        if (isSearchExpanded && uiState.searchQuery.isNotEmpty()) {
+                                            onSearchQueryChange("")
+                                        }
+                                        isSearchExpanded = !isSearchExpanded
                                     },
+                                    onSearchQueryChange = onSearchQueryChange,
+                                    onFilterSelected = onFilterSelected,
+                                    onToggleLayout = onToggleLayout,
                                     onCreateNote = onCreateNote,
+                                    onCreateChecklist = onCreateChecklist,
                                 )
                             }
-                        }
 
-                        else -> {
-                            if (uiState.pinnedNotes.isNotEmpty()) {
-                                item(key = "pinned_header", span = StaggeredGridItemSpan.FullLine) {
-                                    OrganicSectionHeader(
-                                        title = "Disematkan",
-                                        trailingLabel = "${uiState.pinnedNotes.size}",
-                                        icon = Icons.Default.PushPin,
-                                    )
+                            when {
+                                uiState.isLoading && uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
+                                    item(key = "notes_loading", span = StaggeredGridItemSpan.FullLine) {
+                                        OrganicLoadingState(label = "Memuat catatan...")
+                                    }
                                 }
-                                items(uiState.pinnedNotes, key = { it.id }) { note ->
-                                    ModernNoteCard(
-                                        note = note,
-                                        onClick = { onNoteClick(note.id) },
-                                        onPinClick = { onTogglePin(note.id, note.pinned) },
-                                        onDeleteClick = { onDeleteNote(note.id) },
-                                    )
-                                }
-                            }
 
-                            if (uiState.otherNotes.isNotEmpty()) {
-                                if (uiState.pinnedNotes.isNotEmpty()) {
-                                    item(key = "other_header", span = StaggeredGridItemSpan.FullLine) {
-                                        OrganicSectionHeader(
-                                            title = "Lainnya",
-                                            trailingLabel = "${uiState.otherNotes.size}",
+                                uiState.pinnedNotes.isEmpty() && uiState.otherNotes.isEmpty() -> {
+                                    item(key = "notes_empty", span = StaggeredGridItemSpan.FullLine) {
+                                        NotesEmptyBlock(
+                                            hasFilterOrSearch =
+                                                uiState.searchQuery.isNotBlank() || uiState.selectedFilter != NoteFilter.All,
+                                            searchQuery = uiState.searchQuery,
+                                            onResetFilter = {
+                                                onSearchQueryChange("")
+                                                onFilterSelected(NoteFilter.All)
+                                                isSearchExpanded = false
+                                            },
+                                            onCreateNote = onCreateNote,
                                         )
                                     }
                                 }
-                                items(uiState.otherNotes, key = { it.id }) { note ->
-                                    ModernNoteCard(
-                                        note = note,
-                                        onClick = { onNoteClick(note.id) },
-                                        onPinClick = { onTogglePin(note.id, note.pinned) },
-                                        onDeleteClick = { onDeleteNote(note.id) },
-                                    )
+
+                                else -> {
+                                    if (uiState.pinnedNotes.isNotEmpty()) {
+                                        item(key = "pinned_header", span = StaggeredGridItemSpan.FullLine) {
+                                            OrganicSectionHeader(
+                                                title = "Disematkan",
+                                                trailingLabel = "${uiState.pinnedNotes.size}",
+                                                icon = Icons.Default.PushPin,
+                                            )
+                                        }
+                                        items(uiState.pinnedNotes, key = { it.id }) { note ->
+                                            ModernNoteCard(
+                                                note = note,
+                                                onClick = { onNoteClick(note.id) },
+                                                onPinClick = { onTogglePin(note.id, note.pinned) },
+                                                onDeleteClick = { onDeleteNote(note.id) },
+                                                secondaryActionLabel = "Sembunyikan",
+                                                secondaryActionIcon = Icons.Outlined.Lock,
+                                                onSecondaryActionClick = { onHideNote(note.id) },
+                                            )
+                                        }
+                                    }
+
+                                    if (uiState.otherNotes.isNotEmpty()) {
+                                        if (uiState.pinnedNotes.isNotEmpty()) {
+                                            item(key = "other_header", span = StaggeredGridItemSpan.FullLine) {
+                                                OrganicSectionHeader(
+                                                    title = "Lainnya",
+                                                    trailingLabel = "${uiState.otherNotes.size}",
+                                                )
+                                            }
+                                        }
+                                        items(uiState.otherNotes, key = { it.id }) { note ->
+                                            ModernNoteCard(
+                                                note = note,
+                                                onClick = { onNoteClick(note.id) },
+                                                onPinClick = { onTogglePin(note.id, note.pinned) },
+                                                onDeleteClick = { onDeleteNote(note.id) },
+                                                secondaryActionLabel = "Sembunyikan",
+                                                secondaryActionIcon = Icons.Outlined.Lock,
+                                                onSecondaryActionClick = { onHideNote(note.id) },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

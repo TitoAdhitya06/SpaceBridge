@@ -112,6 +112,42 @@ service cloud.firestore {
           && request.resource.data.schemaVersion == 1;
       }
 
+      match /vault/{docId} {
+        function validVaultConfig(d) {
+          return exactKeys(d, ['lockType','kdfSalt','kdfIterations','wrappedDek',
+                               'wrappedDekIv','createdAt','updatedAt','schemaVersion'])
+            && d.lockType in ['pin','pattern']
+            && isStr(d.kdfSalt, 16, 128)
+            && d.kdfIterations is int && d.kdfIterations >= 100000 && d.kdfIterations <= 1000000
+            && isStr(d.wrappedDek, 16, 256)
+            && isStr(d.wrappedDekIv, 12, 64)
+            && d.updatedAt == request.time
+            && d.schemaVersion == 1;
+        }
+        allow read, delete: if isOwner(uid) && docId == 'config';
+        allow create: if isOwner(uid) && docId == 'config'
+                      && validVaultConfig(request.resource.data)
+                      && createdAtOk(request.resource.data);
+        allow update: if isOwner(uid) && docId == 'config'
+                      && validVaultConfig(request.resource.data)
+                      && createdAtUnchanged(request.resource.data);
+      }
+
+      match /hiddenNotes/{noteId} {
+        function validHiddenNote(d) {
+          return exactKeys(d, ['ciphertext','iv','createdAt','updatedAt','schemaVersion'])
+            && isStr(d.ciphertext, 16, 120000)
+            && isStr(d.iv, 12, 64)
+            && d.updatedAt == request.time
+            && d.schemaVersion == 1;
+        }
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && validHiddenNote(request.resource.data)
+                      && createdAtOk(request.resource.data);
+        allow update: if isOwner(uid) && validHiddenNote(request.resource.data)
+                      && createdAtUnchanged(request.resource.data);
+      }
+
       match /catatan/{legacyId} {
         allow read, delete: if isOwner(uid);
       }

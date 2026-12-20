@@ -118,4 +118,11 @@ class UploadWorkerTest {
         val shortStream = ByteArrayInputStream(ByteArray(10))
         assertFalse(UploadWorker.skipFully(shortStream, 25L))
     }
+
+    @Test
+    fun `test safeMediaType falls back to octet-stream for blank or malformed mime types`() {
+        assertEquals("application/pdf", DriveResumableUploader.safeMediaType("application/pdf").toString())
+        assertEquals("application/octet-stream", DriveResumableUploader.safeMediaType("").toString())
+        assertEquals("application/octet-stream", DriveResumableUploader.safeMediaType("not-a-valid-mime").toString())
+    }
 }

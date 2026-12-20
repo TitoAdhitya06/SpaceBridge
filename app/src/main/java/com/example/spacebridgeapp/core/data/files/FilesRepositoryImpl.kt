@@ -149,86 +149,96 @@ class FilesRepositoryImpl(
             }
         }
 
-    override suspend fun enqueueUploads(uris: List<Uri>): UploadEnqueueResult {
-        val uid = auth.currentUser?.uid ?: return UploadEnqueueResult(0, uris.size)
-        val isWifiOnly = preferencesRepository.isWifiOnlyUpload.first()
+    override suspend fun enqueueUploads(uris: List<Uri>): UploadEnqueueResult =
+        withContext(Dispatchers.IO) {
+            val uid = auth.currentUser?.uid ?: return@withContext UploadEnqueueResult(0, uris.size, "pengguna belum login")
+            val isWifiOnly = preferencesRepository.isWifiOnlyUpload.first()
 
-        val quota = driveRepository.getStorageQuota().getOrNull()
-        var remainingBytes = calculateRemainingQuota(quota)
+            val quota = driveRepository.getStorageQuota().getOrNull()
+            var remainingBytes = calculateRemainingQuota(quota)
 
-        var queued = 0
-        var failed = 0
-        var quotaExceeded = false
+            var queued = 0
+            var failed = 0
+            var quotaExceeded = false
+            var lastFailureReason: String? = null
 
-        for (uri in uris) {
-            val fileMeta = queryFileMetadata(uri)
-            if (fileMeta == null) {
-                failed++
-                continue
-            }
+            for (uri in uris) {
+                val fileMeta = queryFileMetadata(uri)
+                if (fileMeta == null) {
+                    failed++
+                    lastFailureReason = lastFailureReason ?: "berkas lokal tidak dapat dibaca"
+                    continue
+                }
 
-            val currentRemaining = remainingBytes
-            if (currentRemaining != null && fileMeta.sizeBytes > currentRemaining) {
-                failed++
-                quotaExceeded = true
-                continue
-            }
+                val currentRemaining = remainingBytes
+                if (currentRemaining != null && fileMeta.sizeBytes > currentRemaining) {
+                    failed++
+                    quotaExceeded = true
+                    continue
+                }
 
-            if (remainingBytes != null) {
-                remainingBytes = (remainingBytes - fileMeta.sizeBytes).coerceAtLeast(0L)
-            }
+                if (remainingBytes != null) {
+                    remainingBytes = (remainingBytes - fileMeta.sizeBytes).coerceAtLeast(0L)
+                }
 
-            val fileId = UUID.randomUUID().toString()
-            val newFile =
-                DriveFile(
-                    id = fileId,
-                    name = fileMeta.name,
-                    mimeType = fileMeta.mimeType,
-                    sizeBytes = fileMeta.sizeBytes,
-                    category = categorizeMimeType(fileMeta.mimeType),
-                    source = FileSource.DRIVE,
-                    status = FileStatus.UPLOADING,
-                    createdAt = Instant.now(),
-                    updatedAt = Instant.now(),
-                )
-
-            try {
-                // Tulis metadata Firestore sebelum mendaftarkan worker agar update status tidak mengalami race condition.
-                userFilesCollection(uid)
-                    .document(fileId)
-                    .set(newFile.toFirestoreMap())
-                    .await()
-
-                localUriPrefs.edit().putString(fileId, uri.toString()).apply()
-                val workRequest =
-                    UploadWorker.createWorkRequest(
-                        fileId = fileId,
-                        fileUri = uri,
-                        fileName = fileMeta.name,
+                val fileId = UUID.randomUUID().toString()
+                val newFile =
+                    DriveFile(
+                        id = fileId,
+                        name = fileMeta.name,
                         mimeType = fileMeta.mimeType,
-                        totalBytes = fileMeta.sizeBytes,
-                        userId = uid,
-                        isWifiOnly = isWifiOnly,
+                        sizeBytes = fileMeta.sizeBytes,
+                        category = categorizeMimeType(fileMeta.mimeType),
+                        source = FileSource.DRIVE,
+                        status = FileStatus.UPLOADING,
+                        createdAt = null,
+                        updatedAt = null,
                     )
 
-                workManager.enqueueUniqueWork(
-                    "upload-$fileId",
-                    ExistingWorkPolicy.KEEP,
-                    workRequest,
-                )
+                var metadataWritten = false
+                try {
+                    // Tulis metadata Firestore sebelum mendaftarkan worker agar update status tidak mengalami race condition.
+                    userFilesCollection(uid)
+                        .document(fileId)
+                        .set(newFile.toFirestoreMap())
+                        .await()
+                    metadataWritten = true
 
-                queued++
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                localUriPrefs.edit().remove(fileId).apply()
-                failed++
+                    localUriPrefs.edit().putString(fileId, uri.toString()).apply()
+                    val workRequest =
+                        UploadWorker.createWorkRequest(
+                            fileId = fileId,
+                            fileUri = uri,
+                            fileName = fileMeta.name,
+                            mimeType = fileMeta.mimeType,
+                            totalBytes = fileMeta.sizeBytes,
+                            userId = uid,
+                            isWifiOnly = isWifiOnly,
+                        )
+
+                    workManager.enqueueUniqueWork(
+                        "upload-$fileId",
+                        ExistingWorkPolicy.KEEP,
+                        workRequest,
+                    )
+
+                    queued++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("FilesRepository", "Failed to enqueue upload for $uri", e)
+                    localUriPrefs.edit().remove(fileId).apply()
+                    if (metadataWritten) {
+                        runCatching { userFilesCollection(uid).document(fileId).delete().await() }
+                    }
+                    lastFailureReason = lastFailureReason ?: (e.localizedMessage ?: "gagal menyimpan metadata")
+                    failed++
+                }
             }
-        }
 
-        val failureReason = if (quotaExceeded) "melebihi kapasitas Google Drive" else null
-        return UploadEnqueueResult(queued, failed, failureReason)
-    }
+            val failureReason = if (quotaExceeded) "melebihi kapasitas Google Drive" else lastFailureReason
+            UploadEnqueueResult(queued, failed, failureReason)
+        }
 
     override fun cancelUpload(id: String) {
         val uid = auth.currentUser?.uid ?: return
@@ -691,8 +701,8 @@ class FilesRepositoryImpl(
     private fun queryFileMetadata(uri: Uri): LocalFileMeta? {
         val contentResolver = context.contentResolver
         var name = "file"
-        var sizeBytes = 0L
-        val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
+        var sizeBytes = -1L
+        val mimeType = contentResolver.getType(uri)?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
 
         return try {
             contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -700,15 +710,25 @@ class FilesRepositoryImpl(
                     val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (nameIndex != -1) {
-                        name = cursor.getString(nameIndex) ?: name
+                        val queriedName = cursor.getString(nameIndex)?.trim()
+                        if (!queriedName.isNullOrBlank()) {
+                            name = queriedName
+                        }
                     }
                     if (sizeIndex != -1 && !cursor.isNull(sizeIndex)) {
                         sizeBytes = cursor.getLong(sizeIndex)
                     }
                 }
             }
-            LocalFileMeta(name, mimeType, sizeBytes)
-        } catch (_: Exception) {
+            if (sizeBytes < 0L) {
+                sizeBytes =
+                    runCatching {
+                        contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+                    }.getOrNull()?.takeIf { it >= 0L } ?: 0L
+            }
+            LocalFileMeta(name.ifBlank { "file" }, mimeType, sizeBytes)
+        } catch (e: Exception) {
+            android.util.Log.e("FilesRepository", "Failed to query metadata for $uri", e)
             null
         }
     }

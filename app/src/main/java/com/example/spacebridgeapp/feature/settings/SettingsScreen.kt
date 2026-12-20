@@ -31,6 +31,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +62,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.spacebridgeapp.core.model.AppUser
+import com.example.spacebridgeapp.core.model.VaultLockType
 import com.example.spacebridgeapp.core.util.findActivity
 import com.example.spacebridgeapp.core.util.formatFileSize
 import com.example.spacebridgeapp.feature.settings.components.DeleteAccountDialog
@@ -82,6 +86,8 @@ private sealed interface SettingsDialog {
 
     data object DeleteAccount : SettingsDialog
 
+    data object ResetVault : SettingsDialog
+
     data class Info(
         val title: String,
         val body: String,
@@ -93,6 +99,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onSignedOut: () -> Unit,
     modifier: Modifier = Modifier,
+    onSetupVaultLock: () -> Unit = {},
+    onChangeVaultLock: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -130,6 +138,9 @@ fun SettingsScreen(
             }
         },
         onDismissDeleteError = viewModel::clearDeleteAccountError,
+        onSetupVaultLock = onSetupVaultLock,
+        onChangeVaultLock = onChangeVaultLock,
+        onResetVault = viewModel::onResetVault,
         modifier = modifier,
     )
 }
@@ -145,6 +156,9 @@ fun SettingsContent(
     onConfirmDeleteAccount: (Boolean) -> Unit,
     onDismissDeleteError: () -> Unit,
     modifier: Modifier = Modifier,
+    onSetupVaultLock: () -> Unit = {},
+    onChangeVaultLock: () -> Unit = {},
+    onResetVault: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val colors = SpaceBridgeTheme.colors
@@ -255,6 +269,95 @@ fun SettingsContent(
                                 dotColor = if (uiState.isConnected) colors.success else colors.warning,
                                 containerColor = if (uiState.isConnected) colors.successContainer else colors.warningContainer,
                                 contentColor = if (uiState.isConnected) colors.success else colors.warning,
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OrganicSectionHeader(title = "Keamanan")
+                    OrganicSurfaceGroup {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 58.dp)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Catatan Tersembunyi",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text =
+                                        when (uiState.vaultLockType) {
+                                            VaultLockType.PIN -> "Aktif · PIN 6 digit"
+                                            VaultLockType.PATTERN -> "Aktif · Pola 3x3"
+                                            null -> "Belum diatur"
+                                        },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                            OrganicStatusPill(
+                                label = if (uiState.isVaultConfigured) "Aktif" else "Nonaktif",
+                                dotColor = if (uiState.isVaultConfigured) colors.success else colors.textTertiary,
+                                containerColor =
+                                    if (uiState.isVaultConfigured) colors.successContainer else colors.surfaceMuted,
+                                contentColor = if (uiState.isVaultConfigured) colors.success else colors.textSecondary,
+                            )
+                        }
+                        OrganicInsetDivider(startPadding = 48.dp)
+                        SettingsActionRow(
+                            icon = Icons.Outlined.Key,
+                            title = if (uiState.isVaultConfigured) "Ubah PIN atau Pola" else "Atur Kunci Privasi",
+                            tint = colors.textPrimary,
+                            onClick = {
+                                if (uiState.isVaultConfigured) {
+                                    onChangeVaultLock()
+                                } else {
+                                    onSetupVaultLock()
+                                }
+                            },
+                        )
+                        OrganicInsetDivider(startPadding = 16.dp)
+                        SettingsNavRow(
+                            title = "Cara Membuka Catatan Tersembunyi",
+                            onClick = {
+                                activeDialog =
+                                    SettingsDialog.Info(
+                                        title = "Cara Membuka Catatan Tersembunyi",
+                                        body =
+                                            "Tarik daftar catatan ke bawah dari posisi teratas hingga ikon gembok terkunci, lalu lepaskan. Anda juga dapat menyembunyikan catatan lewat menu opsi pada kartu catatan atau editor.",
+                                    )
+                            },
+                        )
+                        if (uiState.isVaultConfigured) {
+                            OrganicInsetDivider(startPadding = 48.dp)
+                            SettingsActionRow(
+                                icon = Icons.Outlined.RestartAlt,
+                                title =
+                                    if (uiState.isResettingVault) {
+                                        "Mengatur ulang..."
+                                    } else {
+                                        "Atur Ulang Catatan Tersembunyi"
+                                    },
+                                tint = colors.danger,
+                                onClick = {
+                                    if (!uiState.isResettingVault) {
+                                        activeDialog = SettingsDialog.ResetVault
+                                    }
+                                },
                             )
                         }
                     }
@@ -465,6 +568,20 @@ fun SettingsContent(
                 onConfirm = {
                     activeDialog = null
                     onSignOut()
+                },
+            )
+        }
+        SettingsDialog.ResetVault -> {
+            OrganicConfirmDialog(
+                title = "Atur ulang catatan tersembunyi?",
+                message = "Kunci lama dan seluruh catatan tersembunyi akan dihapus secara permanen dan tidak dapat dipulihkan.",
+                confirmLabel = "Hapus & Atur Ulang",
+                dismissLabel = "Batal",
+                isDestructive = true,
+                onDismiss = { activeDialog = null },
+                onConfirm = {
+                    activeDialog = null
+                    onResetVault()
                 },
             )
         }

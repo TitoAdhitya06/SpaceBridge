@@ -5,6 +5,7 @@ import com.example.spacebridgeapp.core.model.DriveFile
 import com.example.spacebridgeapp.core.model.FileCategory
 import com.example.spacebridgeapp.core.model.FileSource
 import com.example.spacebridgeapp.core.model.FileStatus
+import com.google.firebase.firestore.FieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -190,5 +191,25 @@ class FileDtoTest {
             val parsed = parseDriveFile("id", mapOf("status" to statusStr))
             assertEquals(expectedStatus, parsed.status)
         }
+    }
+
+    @Test
+    fun `test toFirestoreMap uses serverTimestamp when createdAt is null`() {
+        val file =
+            DriveFile(
+                id = "new-upload",
+                name = "report.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 1024L,
+                category = FileCategory.DOCUMENT,
+                source = FileSource.DRIVE,
+                status = FileStatus.UPLOADING,
+                createdAt = null,
+                updatedAt = null,
+            )
+
+        val map = file.toFirestoreMap()
+        assertEquals(FieldValue.serverTimestamp(), map["createdAt"])
+        assertEquals(FieldValue.serverTimestamp(), map["updatedAt"])
     }
 }

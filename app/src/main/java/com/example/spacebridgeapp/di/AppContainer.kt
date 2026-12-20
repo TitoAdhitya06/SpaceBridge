@@ -22,6 +22,9 @@ import com.example.spacebridgeapp.core.data.notes.NotesRepository
 import com.example.spacebridgeapp.core.data.notes.NotesRepositoryImpl
 import com.example.spacebridgeapp.core.data.prefs.DefaultPreferencesRepository
 import com.example.spacebridgeapp.core.data.prefs.PreferencesRepository
+import com.example.spacebridgeapp.core.data.vault.VaultRepository
+import com.example.spacebridgeapp.core.data.vault.VaultRepositoryImpl
+import com.example.spacebridgeapp.core.data.vault.VaultSessionManager
 import com.example.spacebridgeapp.core.work.DataStoreUploadSessionStore
 import com.example.spacebridgeapp.core.work.DriveResumableUploader
 import com.example.spacebridgeapp.core.work.UploadNotificationHelper
@@ -56,6 +59,8 @@ interface AppContainer {
     val driveApi: DriveApi
     val driveRepository: DriveRepository
     val notesRepository: NotesRepository
+    val vaultSessionManager: VaultSessionManager
+    val vaultRepository: VaultRepository
     val filesRepository: FilesRepository
     val legacyMigrator: LegacyMigrator
     val fileCacheManager: FileCacheManager
@@ -115,6 +120,10 @@ class DefaultAppContainer(
             fileCacheManager = fileCacheManager,
             uploadSessionStore = uploadSessionStore,
             onClearLocalFileData = { filesRepository.clearLocalData() },
+            onClearVaultSession = {
+                vaultSessionManager.lock()
+                vaultSessionManager.clearFailedAttempts()
+            },
         )
     }
 
@@ -182,6 +191,19 @@ class DefaultAppContainer(
 
     override val notesRepository: NotesRepository by lazy {
         NotesRepositoryImpl(
+            auth = auth,
+            firestoreProvider = { firestore },
+            uidFlow = currentUidFlow,
+        )
+    }
+
+    override val vaultSessionManager: VaultSessionManager by lazy {
+        VaultSessionManager()
+    }
+
+    override val vaultRepository: VaultRepository by lazy {
+        VaultRepositoryImpl(
+            sessionManager = vaultSessionManager,
             auth = auth,
             firestoreProvider = { firestore },
             uidFlow = currentUidFlow,

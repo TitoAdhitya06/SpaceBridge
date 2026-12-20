@@ -15,7 +15,17 @@ object NotesRoute
 data class EditorRoute(
     val noteId: String? = null,
     val initialType: String? = null,
+    val isHidden: Boolean = false,
 )
+
+@Serializable
+data class VaultLockRoute(
+    val mode: String = "OPEN_VAULT",
+    val pendingNoteId: String? = null,
+)
+
+@Serializable
+object HiddenNotesRoute
 
 @Serializable
 object FilesRoute

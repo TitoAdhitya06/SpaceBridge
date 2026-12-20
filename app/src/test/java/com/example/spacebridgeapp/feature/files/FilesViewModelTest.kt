@@ -336,6 +336,73 @@ class FilesViewModelTest {
         }
 
     @Test
+    fun `test openLocalCopy opens ImagePreview dialog for raster images`() =
+        runTest(testDispatcher) {
+            val file = createFile(id = "f-img", name = "photo.png", category = FileCategory.IMAGE, mimeType = "image/png")
+            val collectJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.uiState.collect()
+                }
+            var emittedEvent: FilesEvent? = null
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.events.collect { emittedEvent = it }
+                }
+
+            viewModel.openLocalCopy(file)
+            advanceUntilIdle()
+
+            assertEquals("f-img", fakeFilesRepository.lastOpenedId)
+            assertNull(emittedEvent)
+            val dialog = viewModel.uiState.value.dialogState
+            assertTrue(dialog is FilesDialogState.ImagePreview)
+            assertEquals(file, (dialog as FilesDialogState.ImagePreview).file)
+
+            collectJob.cancel()
+            eventJob.cancel()
+        }
+
+    @Test
+    fun `test openLocalCopy uses external viewer for svg images`() =
+        runTest(testDispatcher) {
+            val file = createFile(id = "f-svg", name = "logo.svg", category = FileCategory.IMAGE, mimeType = "image/svg+xml")
+            var emittedEvent: FilesEvent? = null
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.events.collect { emittedEvent = it }
+                }
+
+            viewModel.openLocalCopy(file)
+            advanceUntilIdle()
+
+            assertTrue(emittedEvent is FilesEvent.OpenUri)
+            assertEquals("image/svg+xml", (emittedEvent as FilesEvent.OpenUri).mimeType)
+
+            eventJob.cancel()
+        }
+
+    @Test
+    fun `test openUriExternally emits OpenUri event`() =
+        runTest(testDispatcher) {
+            val uri = android.net.TestUri("content://test/photo.png")
+            var emittedEvent: FilesEvent? = null
+            val eventJob =
+                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                    viewModel.events.collect { emittedEvent = it }
+                }
+
+            viewModel.openUriExternally(uri, "image/png")
+            advanceUntilIdle()
+
+            assertTrue(emittedEvent is FilesEvent.OpenUri)
+            val openEvent = emittedEvent as FilesEvent.OpenUri
+            assertEquals("content://test/photo.png", openEvent.uri.toString())
+            assertEquals("image/png", openEvent.mimeType)
+
+            eventJob.cancel()
+        }
+
+    @Test
     fun `test openInGoogleDrive emits OpenWebLink event`() =
         runTest(testDispatcher) {
             val file =

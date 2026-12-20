@@ -61,6 +61,7 @@ import com.example.spacebridgeapp.feature.files.components.CompactGroupedFileRow
 import com.example.spacebridgeapp.feature.files.components.FileActionsSheet
 import com.example.spacebridgeapp.feature.files.components.FileRowContent
 import com.example.spacebridgeapp.feature.files.components.FilesHeaderBlock
+import com.example.spacebridgeapp.feature.files.components.ImagePreviewDialog
 import com.example.spacebridgeapp.feature.files.components.RenameFileDialog
 import com.example.spacebridgeapp.ui.components.LocalShellBottomPadding
 import com.example.spacebridgeapp.ui.components.OrganicConfirmDialog
@@ -88,6 +89,7 @@ data class FilesActions(
     val onFileClick: (DriveFile) -> Unit = {},
     val onFileMoreClick: (DriveFile) -> Unit = {},
     val onDismissDialog: () -> Unit = {},
+    val onOpenImageExternally: (Uri, String) -> Unit = { _, _ -> },
     val onOpenInDrive: (DriveFile) -> Unit = {},
     val onSaveToDownloads: (DriveFile) -> Unit = {},
     val onRequestRename: (DriveFile) -> Unit = {},
@@ -171,6 +173,7 @@ fun FilesScreen(
                 onFileClick = viewModel::openLocalCopy,
                 onFileMoreClick = viewModel::onFileSelectedForActions,
                 onDismissDialog = viewModel::dismissDialog,
+                onOpenImageExternally = viewModel::openUriExternally,
                 onOpenInDrive = viewModel::openInGoogleDrive,
                 onSaveToDownloads = { viewModel.saveToDownloads(it.id) },
                 onRequestRename = viewModel::onFileToRenameSelected,
@@ -386,6 +389,14 @@ fun FilesContent(
                 isDestructive = true,
                 onDismiss = actions.onDismissDialog,
                 onConfirm = { actions.onConfirmTrash(dialog.file.id) },
+            )
+        }
+        is FilesDialogState.ImagePreview -> {
+            ImagePreviewDialog(
+                file = dialog.file,
+                uri = dialog.uri,
+                onDismiss = actions.onDismissDialog,
+                onOpenExternally = { actions.onOpenImageExternally(dialog.uri, dialog.file.mimeType) },
             )
         }
     }

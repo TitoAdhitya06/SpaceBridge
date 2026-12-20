@@ -14,10 +14,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import okhttp3.ResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import sun.misc.Unsafe
+import java.io.File
 
 class FilesRepositoryTest {
     private lateinit var dummyContext: Context
@@ -107,8 +110,24 @@ class FilesRepositoryTest {
     fun `test retryUpload fails cleanly when unauthenticated`() =
         runTest {
             val result = repository.retryUpload("file-123")
-            org.junit.Assert.assertTrue(result.isFailure)
+            assertTrue(result.isFailure)
         }
+
+    @Test
+    fun `test isValidPreviewCache validates file existence and expected byte size`() {
+        val tempFile = File.createTempFile("preview_cache_test", ".png")
+        try {
+            assertFalse(FilesRepositoryImpl.isValidPreviewCache(tempFile, expectedSizeBytes = 0L))
+
+            tempFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertTrue(FilesRepositoryImpl.isValidPreviewCache(tempFile, expectedSizeBytes = 4L))
+            assertTrue(FilesRepositoryImpl.isValidPreviewCache(tempFile, expectedSizeBytes = -1L))
+            assertFalse(FilesRepositoryImpl.isValidPreviewCache(tempFile, expectedSizeBytes = 8L))
+        } finally {
+            tempFile.delete()
+        }
+        assertFalse(FilesRepositoryImpl.isValidPreviewCache(tempFile, expectedSizeBytes = 4L))
+    }
 }
 
 class FakeDriveRepository : DriveRepository {

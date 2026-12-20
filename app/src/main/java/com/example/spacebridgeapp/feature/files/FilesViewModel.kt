@@ -19,6 +19,7 @@ import com.example.spacebridgeapp.core.data.network.NetworkObserver
 import com.example.spacebridgeapp.core.model.DriveFile
 import com.example.spacebridgeapp.core.model.FileCategory
 import com.example.spacebridgeapp.core.model.FileStatus
+import com.example.spacebridgeapp.core.util.isInlinePreviewableImage
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,11 @@ sealed interface FilesDialogState {
 
     data class Trash(
         val file: DriveFile,
+    ) : FilesDialogState
+
+    data class ImagePreview(
+        val file: DriveFile,
+        val uri: Uri,
     ) : FilesDialogState
 }
 
@@ -322,16 +328,32 @@ class FilesViewModel(
             localState.update { it.copy(isOpeningLocalCopy = true) }
             try {
                 val result = filesRepository.openLocalCopy(file.id) { }
-                dismissDialog()
                 result
                     .onSuccess { uri ->
-                        _events.send(FilesEvent.OpenUri(uri, file.mimeType))
+                        if (isInlinePreviewableImage(file.mimeType)) {
+                            localState.update {
+                                it.copy(dialogState = FilesDialogState.ImagePreview(file = file, uri = uri))
+                            }
+                        } else {
+                            dismissDialog()
+                            _events.send(FilesEvent.OpenUri(uri, file.mimeType))
+                        }
                     }.onFailure { err ->
+                        dismissDialog()
                         _events.send(FilesEvent.ShowSnackbar(err.localizedMessage ?: "Gagal membuka salinan lokal"))
                     }
             } finally {
                 localState.update { it.copy(isOpeningLocalCopy = false) }
             }
+        }
+    }
+
+    fun openUriExternally(
+        uri: Uri,
+        mimeType: String,
+    ) {
+        viewModelScope.launch {
+            _events.send(FilesEvent.OpenUri(uri, mimeType))
         }
     }
 

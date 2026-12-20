@@ -2,6 +2,8 @@ package com.example.spacebridgeapp.core.util
 
 import com.example.spacebridgeapp.core.model.FileCategory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MimeCategoryTest {
@@ -90,5 +92,34 @@ class MimeCategoryTest {
         assertEquals("Gambar", FileCategory.IMAGE.toDisplayName())
         assertEquals("Spreadsheet", FileCategory.SPREADSHEET.toDisplayName())
         assertEquals("Lainnya", FileCategory.OTHER.toDisplayName())
+    }
+
+    @Test
+    fun isInlinePreviewableImage_acceptsSupportedRasterImagesOnly() {
+        val supported =
+            listOf(
+                "image/png",
+                "image/jpeg",
+                "image/jpg",
+                "IMAGE/WEBP",
+                "image/heic",
+                "image/gif; charset=binary",
+            )
+        for (mime in supported) {
+            assertTrue("Expected inline previewable for $mime", isInlinePreviewableImage(mime))
+        }
+
+        val unsupported =
+            listOf(
+                "image/svg+xml",
+                "image/vnd.adobe.photoshop",
+                "application/pdf",
+                "video/mp4",
+                "",
+                null,
+            )
+        for (mime in unsupported) {
+            assertFalse("Expected non-inline for $mime", isInlinePreviewableImage(mime))
+        }
     }
 }

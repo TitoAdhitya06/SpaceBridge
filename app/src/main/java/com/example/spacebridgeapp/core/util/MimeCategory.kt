@@ -47,6 +47,27 @@ fun categorizeMimeType(mimeType: String?): FileCategory {
 
 fun String?.toFileCategory(): FileCategory = categorizeMimeType(this)
 
+private val INLINE_PREVIEWABLE_IMAGE_MIMES =
+    setOf(
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+        "image/x-ms-bmp",
+        "image/heif",
+        "image/heic",
+        "image/avif",
+        "image/x-icon",
+    )
+
+fun isInlinePreviewableImage(mimeType: String?): Boolean {
+    if (mimeType.isNullOrBlank()) return false
+    val normalized = mimeType.substringBefore(';').trim().lowercase()
+    return normalized in INLINE_PREVIEWABLE_IMAGE_MIMES
+}
+
 fun FileCategory.toDisplayName(): String =
     when (this) {
         FileCategory.DOCUMENT -> "Dokumen"

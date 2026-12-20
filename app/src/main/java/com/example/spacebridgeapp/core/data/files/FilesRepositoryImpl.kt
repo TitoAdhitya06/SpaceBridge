@@ -484,27 +484,44 @@ class FilesRepositoryImpl(
                 val safeName = sanitizeFileName(snapshot.getString("name") ?: "temp_file")
                 val expectedSize = snapshot.getLong("sizeBytes") ?: -1L
 
-                val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
                 val previewDir = File(context.cacheDir, "preview/$id").apply { mkdirs() }
                 val cacheFile = File(previewDir, safeName)
 
-                responseBody.use { body ->
-                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedSize
-                    body.byteStream().use { input ->
-                        FileOutputStream(cacheFile).use { output ->
-                            val buffer = ByteArray(COPY_BUFFER_SIZE)
-                            var copied = 0L
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                copied += read
-                                if (totalBytes > 0L) {
-                                    onProgress((copied.toFloat() / totalBytes).coerceIn(0f, 1f))
+                if (!isValidPreviewCache(cacheFile, expectedSize)) {
+                    val responseBody = driveRepository.downloadFile(driveFileId).getOrThrow()
+                    val tempFile = File(previewDir, "$safeName.tmp")
+                    try {
+                        responseBody.use { body ->
+                            val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedSize
+                            body.byteStream().use { input ->
+                                FileOutputStream(tempFile).use { output ->
+                                    val buffer = ByteArray(COPY_BUFFER_SIZE)
+                                    var copied = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        copied += read
+                                        if (totalBytes > 0L) {
+                                            onProgress((copied.toFloat() / totalBytes).coerceIn(0f, 1f))
+                                        }
+                                    }
+                                    output.flush()
                                 }
                             }
-                            output.flush()
                         }
+                        previewDir.listFiles()?.forEach { existing ->
+                            if (existing != tempFile) {
+                                existing.delete()
+                            }
+                        }
+                        if (!tempFile.renameTo(cacheFile)) {
+                            tempFile.copyTo(cacheFile, overwrite = true)
+                            tempFile.delete()
+                        }
+                    } catch (e: Throwable) {
+                        tempFile.delete()
+                        throw e
                     }
                 }
                 onProgress(1f)
@@ -754,6 +771,16 @@ class FilesRepositoryImpl(
             val baseName = File(rawName).name.trim()
             val sanitized = baseName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
             return sanitized.ifBlank { "file" }
+        }
+
+        fun isValidPreviewCache(
+            file: File,
+            expectedSizeBytes: Long,
+        ): Boolean {
+            if (!file.isFile) return false
+            val length = file.length()
+            if (length <= 0L) return false
+            return expectedSizeBytes <= 0L || length == expectedSizeBytes
         }
     }
 }
